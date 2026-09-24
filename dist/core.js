@@ -1,3 +1,4 @@
+import {assessMeaning} from './meaning.js';
 export const MODES = ['dictation','meaning','recall'];
 export const OUTCOMES = ['correct','assisted','wrong','skipped','remembered','uncertain','forgot'];
 export const DAY = 86400000;
@@ -76,9 +77,12 @@ export function answerSession(state,word,input,options={},now=Date.now()){
   if(!s||s.done||s.current.feedback) return;
   const q=s.queue[s.cursor];
   if(q.id!==word.id) throw new Error('当前题目与单词不一致。');
-  const outcome=options.outcome??grade(word,input,s.current.hinted||s.current.revealed);
+  const mode=q.mode??s.config.mode;
+  const meaningCheck=mode==='recall'&&!options.outcome?assessMeaning(word,input):null;
+  const assisted=s.current.hinted||s.current.revealed;
+  const outcome=options.outcome??(meaningCheck?(meaningCheck.status==='empty'?'empty':meaningCheck.status==='correct'?(assisted?'assisted':'correct'):'wrong'):grade(word,input,assisted));
   if(outcome==='empty') return 'empty';
-  const entry=applyAttempt(state,{id:word.id,mode:q.mode??s.config.mode,outcome,answer:input,phase:q.phase,hinted:s.current.hinted||s.current.revealed,sessionId:s.id},now);
+  const entry=applyAttempt(state,{id:word.id,mode,outcome,answer:input,phase:q.phase,hinted:assisted,sessionId:s.id,...(meaningCheck?{meaningCheck}:{})},now);
   s.answers.push(entry); s.current.feedback=entry; s.current.input=input;
   const needsReview=['wrong','assisted','skipped','forgot','uncertain'].includes(outcome);
   if(needsReview&&q.phase==='initial'&&s.config.feedback!=='exam'){
@@ -115,7 +119,8 @@ export function validateBackup(data,validIds){
   const count=v=>Number.isInteger(v)&&v>=0;
   const time=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
   const id=v=>Number.isInteger(v)&&validIds.has(v);
-  const event=v=>obj(v)&&id(v.id)&&MODES.includes(v.mode)&&OUTCOMES.includes(v.outcome)&&['initial','retest'].includes(v.phase)&&time(v.at)&&(v.answer===undefined||typeof v.answer==='string');
+  const meaningCheck=v=>obj(v)&&['correct','partial','unmatched'].includes(v.status)&&['matched','unmatched'].every(k=>Array.isArray(v[k])&&v[k].every(x=>typeof x==='string'));
+  const event=v=>obj(v)&&id(v.id)&&MODES.includes(v.mode)&&OUTCOMES.includes(v.outcome)&&['initial','retest'].includes(v.phase)&&time(v.at)&&(v.answer===undefined||typeof v.answer==='string')&&(v.meaningCheck===undefined||(v.mode==='recall'&&meaningCheck(v.meaningCheck)));
   if(!obj(data)||data.version!==1||!obj(data.stats)||!Array.isArray(data.history)||!obj(data.settings)||!obj(data.overrides))fail();
   for(const [key,s] of Object.entries(data.stats)){
     if(!id(Number(key))||!obj(s)||!count(s.errors)||!time(s.lastAttempt)||!obj(s.modes))fail();

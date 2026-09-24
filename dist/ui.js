@@ -24,7 +24,7 @@ const paths={
  chart:'<path d="M4 20V4m0 16h17M8 15v-4m5 4V6m5 9v-6"/>'
 };
 export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]??paths.book}</svg>`;
-export const modeNames={dictation:'听音拼写',meaning:'看义拼写',recall:'词义回忆'};
+export const modeNames={dictation:'听音拼写',meaning:'看义拼写',recall:'词义默写'};
 export const outcomeNames={correct:'独立答对',assisted:'提示后完成',wrong:'答错',skipped:'已跳过',remembered:'自评记得',uncertain:'自评模糊',forgot:'自评忘记'};
-export function outcomeBadge(outcome){return `<span class="status ${outcome==='correct'?'good':outcome==='wrong'||outcome==='forgot'?'bad':outcome==='assisted'||outcome==='uncertain'?'warn':'blue'}">${outcomeNames[outcome]??''}</span>`;}
+export function outcomeBadge(outcome,mode){return `<span class="status ${outcome==='correct'?'good':outcome==='wrong'||outcome==='forgot'?'bad':outcome==='assisted'||outcome==='uncertain'?'warn':'blue'}">${mode==='recall'&&outcome==='wrong'?'待巩固':outcomeNames[outcome]??''}</span>`;}
 export const button=(label,action,classes='',extra='')=>`<button type="button" class="button ${classes}" data-action="${action}" ${extra}>${label}</button>`;
