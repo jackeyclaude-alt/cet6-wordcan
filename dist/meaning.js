@@ -17,6 +17,13 @@ export function referenceMeaning(word){
   const aid=recallAid(word);
   return aid?.issue?aid.aliases.join('；'):word.meaning;
 }
+export function validMeaningCheck(value){
+  if(!value||!['correct','partial','unmatched'].includes(value.status)||!['matched','unmatched'].every(k=>Array.isArray(value[k])&&value[k].every(x=>typeof x==='string')))return false;
+  if(value.source!==undefined&&!['local','ai'].includes(value.source))return false;
+  if(['reason','fallback'].some(k=>value[k]!==undefined&&(typeof value[k]!=='string'||value[k].length>500)))return false;
+  if(value.source==='ai')return ['correct','partial','incorrect','uncertain'].includes(value.verdict)&&typeof value.reason==='string'&&!!value.reason.trim()&&value.status===({correct:'correct',partial:'partial',incorrect:'unmatched',uncertain:'unmatched'}[value.verdict]);
+  return true;
+}
 export function assessMeaning(word,input){
   if(!String(input).trim())return {status:'empty',matched:[],unmatched:[]};
   const aid=recallAid(word);

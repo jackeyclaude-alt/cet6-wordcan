@@ -2,6 +2,7 @@ import {emptyState,parseRange,grade,createSession,answerSession,nextQuestion,due
 import {escapeHtml as e,icon,modeNames,outcomeNames,outcomeBadge,button} from './ui.js';
 import {speak,stopSpeech,voices} from './speech.js';
 import {assessMeaning,recallAid} from './meaning.js';
+import {assessWithAI} from './ai-meaning.js';
 import {recallReference,memoryCard,meaningFeedback} from './recall-ui.js';
 
 const STORE='cet6-wordspace-v1';
@@ -11,6 +12,7 @@ let view=location.hash.slice(1)||'home';
 let manual=new Set(),search='',libraryFilter='all',page=0;
 let toastTimer,storageError='',unreadableBackup='',conflict=false,composing=false;
 let speechState='idle',speechError='';
+let aiStatus={configured:false},pendingCheck=null;
 const PAGE_SIZE=30;
 const homophones=new Set(['scent','principal','principle','bare','bear','brake','break','serial','cereal','complement','compliment','stationary','stationery','council','counsel','cite','site','sight','sole','soul','flour','flower','weather','whether','waist','waste','male','mail','sale','sail','plain','plane','peace','piece','right','write','weight','wait','role','roll','steel','steal','coarse','course','heal','heel','sew','sow','fare','fair','vain','vein','cell','sell','counsellor','counselor','scene','seen','seize','seas','cease','deer','dear','alter','altar','mineral','miner','minor','profit','prophet','week','weak','meet','meat','whole','hole']);
 
@@ -55,7 +57,8 @@ function modal(title,body,actions=''){
   dialog.addEventListener('click',ev=>{if(ev.target===dialog)dialog.close();});
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
 }
-function navigate(next){stopSpeech();speechState='idle';speechError='';view=next;location.hash=next;render();window.scrollTo({top:0,behavior:'instant'});}
+function cancelAssessment(){pendingCheck?.controller.abort();pendingCheck=null;}
+function navigate(next){cancelAssessment();stopSpeech();speechState='idle';speechError='';view=next;location.hash=next;render();window.scrollTo({top:0,behavior:'instant'});}
 function render(){
   if(!state)return;
   if(!['home','library','mistakes','settings','training','results'].includes(view))view='home';
@@ -67,7 +70,12 @@ function render(){
   const activeNav=['training','results'].includes(view)?'home':view;
   app.innerHTML=`<div class="shell"><aside class="sidebar"><a href="#home" class="brand"><span class="brand-mark">${icon('book')}</span><div><div class="brand-name">词间</div><div class="brand-sub">WORDSPACE</div></div></a><div class="book-tag"><strong>CET-6</strong> <span class="muted"> / 我的六级词表</span></div><div class="nav-label">学习空间</div><nav class="nav" aria-label="主要导航">${nav.map(([id,ic,label])=>`<a href="#${id}" class="${activeNav===id?'active':''}" ${activeNav===id?'aria-current="page"':''}>${icon(ic)}<span>${label}</span>${id==='mistakes'&&wrong?`<span class="count">${wrong}</span>`:''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="save-note">${icon('shield')}记录保存在此浏览器</div><p>一个单词，一次更牢的记忆。</p></div></aside><main class="main"><header class="topbar"><span class="location">我的学习空间 <span style="margin:0 9px;color:#b7c0cf">/</span> ${nav.find(x=>x[0]===activeNav)?.[2]}</span><a class="mobile-brand" href="#home">${icon('book')}词间</a><div class="flex"><span>${new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}</span><span class="avatar">学</span></div></header>${storageError?`<div class="error-box">${e(storageError)}</div>`:''}${unreadableBackup?`<div class="error-box">已有记录无法读取，为避免覆盖，当前练习不会保存。请在设置下载原始记录后处理。</div>`:''}${conflict?`<div class="error-box">另一标签页更新了学习记录。请刷新此页后继续，以免覆盖进度。${button('刷新','reload','soft')}</div>`:''}${view==='home'?homeView():view==='library'?libraryView():view==='mistakes'?mistakesView():view==='settings'?settingsView():view==='training'?trainingView():resultsView()}</main></div>`;
   document.title=`${view==='training'?'专注练习':view==='results'?'本轮结果':nav.find(x=>x[0]===activeNav)?.[2]} · 词间`;
-  if(view==='training')requestAnimationFrame(()=>{document.querySelector('#answer, #correction-answer')?.focus({preventScroll:true});});
+  if(view==='training'&&pendingCheck){
+    const card=document.querySelector('.question-card');card.setAttribute('aria-busy','true');
+    card.querySelectorAll('input,button').forEach(el=>{el.disabled=true;});
+    card.insertAdjacentHTML('beforeend','<p class="ai-pending" role="status">DeepSeek 正在复核词义，请稍候…</p>');
+  }
+  if(view==='training'&&!pendingCheck)requestAnimationFrame(()=>{document.querySelector('#answer, #correction-answer')?.focus({preventScroll:true});});
 }
 
 function homeView(){
@@ -112,7 +120,7 @@ function trainingView(){
     }else if(mode==='meaning'){
       body=`<div class="question-title">${e(w.meaning)}</div><p class="muted small">根据原表释义，回忆对应单词</p><p class="field-help">多义或歧义时可查看提示；会单独记录提示使用。</p>`;
     }else{
-      body=`<div class="question-word">${e(w.word)}</div><div class="phonetic">${e(w.phonetic)}</div><p class="question-hint">写出一个你记得的中文含义，常见近义表达也可以。</p>`;
+      body=`<div class="question-word">${e(w.word)}</div><div class="phonetic">${e(w.phonetic)}</div><p class="question-hint">写出一个你记得的中文含义，常见近义表达也可以。</p><p class="field-help">${aiStatus.configured?'复杂表述由 DeepSeek 复核，仅发送当前单词与答案。':'AI 尚未配置，当前使用本地近义词库。'}</p>`;
     }
     body+=`<div id="speech-error" class="${speechError?'error-box':'hidden'}">${e(speechError)} ${!hasFeedback&&mode==='dictation'?button('改为看义拼写','switch-meaning','soft'):''}</div>`;
     if(c.revealed&&!hasFeedback)body+=`<div class="reveal-card">${recall?recallReference(w):`<strong class="correct-word">${e(w.word)}</strong><div class="phonetic">${e(w.phonetic)}</div><p class="small">${e(w.meaning)}</p>`}<p class="field-help">已经查看答案，本题最多记为“提示后完成”。</p></div>`;
@@ -210,15 +218,43 @@ function playWord(id=null){
   },w.word===byId.get(w.id).word?`./audio/${w.id}.mp3`:null);
 }
 
-function submitAnswer(outcome){
+async function checkMeaning(word,input){
+  const local=assessMeaning(word,input);
+  if(['correct','empty'].includes(local.status))return {...local,source:'local'};
+  const ticket={session:state.active,current:state.active.current,cursor:state.active.cursor,controller:new AbortController()};
+  pendingCheck=ticket;save();render();
+  try{
+    const check=await assessWithAI(word,input,{signal:ticket.controller.signal,enabled:aiStatus.configured});
+    if(pendingCheck!==ticket||state.active!==ticket.session||state.active.current!==ticket.current||state.active.cursor!==ticket.cursor||conflict)return null;
+    return check;
+  }catch{return null;}
+  finally{if(pendingCheck===ticket){pendingCheck=null;if(view==='training')render();}}
+}
+async function submitAnswer(outcome){
+  if(pendingCheck)return;
   if(conflict){toast('请刷新此页后继续。');return;}
   const s=state.active;if(!s||s.done||s.current.feedback)return;
-  const mode=currentMode();
+  const mode=currentMode(),word=wordAt(s.queue[s.cursor].id),input=s.current.input;
   if(mode==='dictation'&&!s.current.audioPlayed&&outcome!=='skipped'){toast('先播放单词；若没有声音，可切换到看义拼写。');return;}
   if(mode==='dictation'&&speechError&&outcome==='skipped'){toast('发音故障不会计入答错，请重试或改为看义拼写。');return;}
-  const result=answerSession(state,wordAt(s.queue[s.cursor].id),s.current.input,{outcome});
-  if(result==='empty'){toast(mode==='recall'?'先输入中文释义，或者选择跳过。':'先输入单词，或者选择跳过。');return;}
+  let meaningCheck;
+  if(mode==='recall'&&!outcome){
+    if(!input.trim()){toast('先输入中文释义，或者选择跳过。');return;}
+    meaningCheck=await checkMeaning(word,input);if(!meaningCheck)return;
+  }
+  const result=answerSession(state,word,input,{outcome,meaningCheck});
+  if(result==='empty'){toast('先输入单词，或者选择跳过。');return;}
   stopSpeech();speechState='idle';speechError='';save();render();
+}
+async function submitCorrection(){
+  if(pendingCheck||conflict)return;
+  const s=state.active;if(!s||s.done||!s.current.correcting)return;
+  const w=wordAt(s.queue[s.cursor].id),recall=currentMode()==='recall';
+  if(!s.current.correctionInput.trim()){toast('请先输入订正内容。');return;}
+  const check=recall?await checkMeaning(w,s.current.correctionInput):{status:grade(w,s.current.correctionInput)};
+  if(!check)return;
+  if(check.status==='correct'){s.current.corrected=true;s.current.correcting=false;save();render();}
+  else toast(recall?(check.reason??check.fallback??'还未匹配到这个释义，可以再看一次答案。'):'还没拼对，再想想；也可以再看一次答案。');
 }
 
 function exportData(raw=false){
@@ -311,11 +347,7 @@ document.addEventListener('compositionend',()=>{composing=false;});
 document.addEventListener('submit',event=>{
   if(composing){event.preventDefault();return;}
   if(event.target.id==='answer-form'){event.preventDefault();submitAnswer();}
-  if(event.target.id==='correction-form'){
-    event.preventDefault();const s=state.active,w=wordAt(s.queue[s.cursor].id);
-    if((currentMode()==='recall'?assessMeaning(w,s.current.correctionInput).status:grade(w,s.current.correctionInput))==='correct'){s.current.corrected=true;s.current.correcting=false;save();render();}
-    else toast(currentMode()==='recall'?'还未匹配到这个释义，再想想；也可以再看一次答案。':'还没拼对，再想想；也可以再看一次答案。');
-  }
+  if(event.target.id==='correction-form'){event.preventDefault();submitCorrection();}
   if(event.target.id==='edit-form'){
     event.preventDefault();const form=new FormData(event.target),id=Number(event.target.dataset.id);
     const word=String(form.get('word')).trim(),meaning=String(form.get('meaning')).trim();
@@ -330,9 +362,9 @@ document.addEventListener('keydown',event=>{
   if(view==='training'&&event.altKey&&event.code==='KeyP'){event.preventDefault();playWord();}
   if(view==='training'&&event.key==='Enter'&&state.active?.current.feedback&&!state.active.current.correcting){event.preventDefault();document.querySelector('[data-action="next"]')?.click();}
 });
-window.addEventListener('hashchange',()=>{const next=location.hash.slice(1)||'home';if(next!==view){view=next;stopSpeech();speechState='idle';speechError='';render();window.scrollTo(0,0);}});
-window.addEventListener('storage',event=>{if(event.key===STORE){conflict=true;stopSpeech();render();}});
-window.addEventListener('beforeunload',()=>{stopSpeech();});
+window.addEventListener('hashchange',()=>{const next=location.hash.slice(1)||'home';if(next!==view){cancelAssessment();view=next;stopSpeech();speechState='idle';speechError='';render();window.scrollTo(0,0);}});
+window.addEventListener('storage',event=>{if(event.key===STORE){cancelAssessment();conflict=true;stopSpeech();render();}});
+window.addEventListener('beforeunload',()=>{cancelAssessment();stopSpeech();});
 if('speechSynthesis'in window)speechSynthesis.addEventListener('voiceschanged',()=>{if(view==='settings'&&!document.querySelector('dialog'))render();});
 
 async function init(){
@@ -348,6 +380,7 @@ async function init(){
     try{saved=localStorage.getItem(STORE);}catch{storageError='当前浏览器不允许保存数据，关闭页面前请导出备份。';}
     if(saved){try{state=validateBackup(JSON.parse(saved),validIds);}catch{unreadableBackup=saved;}}
     manual=new Set(state.settings.selectedIds??[]);
+    try{const response=await fetch('./api/ai-status',{signal:AbortSignal.timeout(2000)});if(response.ok){const status=await response.json();aiStatus={configured:status.configured===true};}}catch{}
     render();
   }catch(err){app.innerHTML=`<div class="boot"><h1>暂时无法打开词表</h1><p>${e(err.message)}</p>${button('重新加载','reload','primary')}</div>`;}
 }

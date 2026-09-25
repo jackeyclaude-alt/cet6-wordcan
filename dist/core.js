@@ -1,4 +1,4 @@
-import {assessMeaning} from './meaning.js';
+import {assessMeaning,validMeaningCheck} from './meaning.js';
 export const MODES = ['dictation','meaning','recall'];
 export const OUTCOMES = ['correct','assisted','wrong','skipped','remembered','uncertain','forgot'];
 export const DAY = 86400000;
@@ -78,7 +78,8 @@ export function answerSession(state,word,input,options={},now=Date.now()){
   const q=s.queue[s.cursor];
   if(q.id!==word.id) throw new Error('当前题目与单词不一致。');
   const mode=q.mode??s.config.mode;
-  const meaningCheck=mode==='recall'&&!options.outcome?assessMeaning(word,input):null;
+  if(options.meaningCheck&&!validMeaningCheck(options.meaningCheck))throw new Error('词义判分结果不完整，请重新提交。');
+  const meaningCheck=mode==='recall'&&!options.outcome?(options.meaningCheck??assessMeaning(word,input)):null;
   const assisted=s.current.hinted||s.current.revealed;
   const outcome=options.outcome??(meaningCheck?(meaningCheck.status==='empty'?'empty':meaningCheck.status==='correct'?(assisted?'assisted':'correct'):'wrong'):grade(word,input,assisted));
   if(outcome==='empty') return 'empty';
@@ -119,7 +120,7 @@ export function validateBackup(data,validIds){
   const count=v=>Number.isInteger(v)&&v>=0;
   const time=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
   const id=v=>Number.isInteger(v)&&validIds.has(v);
-  const meaningCheck=v=>obj(v)&&['correct','partial','unmatched'].includes(v.status)&&['matched','unmatched'].every(k=>Array.isArray(v[k])&&v[k].every(x=>typeof x==='string'));
+  const meaningCheck=validMeaningCheck;
   const event=v=>obj(v)&&id(v.id)&&MODES.includes(v.mode)&&OUTCOMES.includes(v.outcome)&&['initial','retest'].includes(v.phase)&&time(v.at)&&(v.answer===undefined||typeof v.answer==='string')&&(v.meaningCheck===undefined||(v.mode==='recall'&&meaningCheck(v.meaningCheck)));
   if(!obj(data)||data.version!==1||!obj(data.stats)||!Array.isArray(data.history)||!obj(data.settings)||!obj(data.overrides))fail();
   for(const [key,s] of Object.entries(data.stats)){
