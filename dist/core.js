@@ -1,7 +1,20 @@
 import {assessMeaning,validMeaningCheck} from './meaning.js';
 export const MODES = ['dictation','meaning','recall'];
 export const OUTCOMES = ['correct','assisted','wrong','skipped','remembered','uncertain','forgot'];
-export const DAY = 86400000;
+export const DEFAULT_REVIEW_LIMIT = 20;
+const reviewLimits = [10,20,30,40,50];
+
+function localMidnight(time,daysAhead=0){
+  const date=new Date(time);
+  date.setHours(0,0,0,0);
+  date.setDate(date.getDate()+daysAhead);
+  return date.getTime();
+}
+
+// Old backups stored calendar intervals at the hour of the original answer.
+export function effectiveDue(mode){
+  return mode.stage>0 && !mode.shortRetry && mode.due>0 ? localMidnight(mode.due) : mode.due;
+}
 export const dayKey = (time=Date.now()) => {
   const d = new Date(time);
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -9,7 +22,7 @@ export const dayKey = (time=Date.now()) => {
 
 export function emptyState(){
   return {version:1,stats:{},history:[],active:null,overrides:{},
-    settings:{range:'1-50',groupSize:20,dailyGoal:40,speed:0.85,voice:'',mode:'dictation',order:'sequential',feedback:'practice',filter:'all'}};
+    settings:{range:'1-50',groupSize:20,dailyGoal:40,reviewLimit:DEFAULT_REVIEW_LIMIT,speed:0.85,voice:'',mode:'dictation',order:'sequential',feedback:'practice',filter:'all'}};
 }
 
 export function parseRange(text,max){
@@ -44,21 +57,64 @@ export function applyAttempt(state,event,now=Date.now()){
   const failure=['wrong','forgot','uncertain'].includes(event.outcome);
   if(failure){ stat.errors++; mode.lastFailure=now; }
   if(failure||event.outcome==='assisted'||event.outcome==='skipped'){
-    mode.stage=0; mode.due=now+10*60000;
+    mode.stage=0; mode.due=now+10*60000; delete mode.shortRetry;
   }else{
     const key=dayKey(now);
     const newDay=!mode.independentDays.includes(key);
     const failedToday=mode.lastFailure&&dayKey(mode.lastFailure)===key;
     if(newDay&&!failedToday&&event.phase!=='retest'){
       mode.independentDays.push(key); mode.stage=Math.min(4,mode.stage+1);
-      mode.due=now+[1,3,7,14][mode.stage-1]*DAY;
-    }else if(!mode.due||mode.due<=now){ mode.due=now+10*60000; }
+      mode.due=localMidnight(now,[1,3,7,14][mode.stage-1]);
+      delete mode.shortRetry;
+    }else if(!mode.due||effectiveDue(mode)<=now){
+      mode.due=now+10*60000;
+      if(mode.stage>0)mode.shortRetry=true;
+    }
   }
   return entry;
 }
 
 export function dueIds(state,now=Date.now()){
-  return Object.entries(state.stats).filter(([,s])=>Object.values(s.modes).some(m=>m.due>0&&m.due<=now)).map(([id])=>Number(id));
+  return Object.entries(state.stats).filter(([,s])=>Object.values(s.modes).some(m=>m.due>0&&effectiveDue(m)<=now)).map(([id])=>Number(id));
+}
+
+export function dailyReviewPlan(state,now=Date.now()){
+  const limit=state.settings.reviewLimit??DEFAULT_REVIEW_LIMIT;
+  const today=localMidnight(now), tomorrow=localMidnight(now,1);
+  const completedIds=new Set();
+  for(const event of state.history){
+    if(event.dailyReview && event.phase==='initial' && event.at>=today && event.at<tomorrow){
+      completedIds.add(event.id);
+    }
+  }
+  const due=[], early=[];
+  let dueTotal=0;
+  for(const [key,stat] of Object.entries(state.stats)){
+    const id=Number(key);
+    const modes=Object.entries(stat.modes)
+      .filter(([,value])=>value.due>0)
+      .map(([mode,value])=>({mode,value,time:effectiveDue(value)}))
+      .sort((a,b)=>a.time-b.time);
+    const overdue=modes.find(m=>m.time<=now);
+    if(overdue)dueTotal++;
+    if(completedIds.has(id))continue;
+    if(overdue){
+      due.push({id,mode:overdue.mode,time:overdue.time});
+    }else if(stat.lastAttempt<today){
+      const upcoming=modes.find(m=>m.value.stage>0 && !m.value.shortRetry && m.time===tomorrow);
+      if(upcoming)early.push({id,mode:upcoming.mode,time:stat.lastAttempt});
+    }
+  }
+  const byTime=(a,b)=>a.time-b.time||a.id-b.id;
+  const capacity=Math.max(0,limit-completedIds.size);
+  const ready=due.sort(byTime).slice(0,capacity);
+  const extra=early.sort(byTime).slice(0,capacity-ready.length);
+  // During a saved session, its queue is fixed even if the user changes the next batch size.
+  const active=state.active;
+  const reserved=new Set(active?.config.dailyReview&&!active.done ? active.ids : ready.map(item=>item.id));
+  return {limit,completed:completedIds.size,dueTotal,remainingDue:ready.length,
+    earlyCount:extra.length,backlog:due.filter(item=>!reserved.has(item.id)).length,
+    items:[...ready,...extra].map(({id,mode})=>({id,mode}))};
 }
 
 const blankQuestion=()=>({input:'',hinted:false,revealed:false,feedback:null,correcting:false,corrected:false,correctionInput:''});
@@ -83,7 +139,7 @@ export function answerSession(state,word,input,options={},now=Date.now()){
   const assisted=s.current.hinted||s.current.revealed;
   const outcome=options.outcome??(meaningCheck?(meaningCheck.status==='empty'?'empty':meaningCheck.status==='correct'?(assisted?'assisted':'correct'):'wrong'):grade(word,input,assisted));
   if(outcome==='empty') return 'empty';
-  const entry=applyAttempt(state,{id:word.id,mode,outcome,answer:input,phase:q.phase,hinted:assisted,sessionId:s.id,...(meaningCheck?{meaningCheck}:{})},now);
+  const entry=applyAttempt(state,{id:word.id,mode,outcome,answer:input,phase:q.phase,hinted:assisted,sessionId:s.id,...(s.config.dailyReview?{dailyReview:true}:{}),...(meaningCheck?{meaningCheck}:{})},now);
   s.answers.push(entry); s.current.feedback=entry; s.current.input=input;
   const needsReview=['wrong','assisted','skipped','forgot','uncertain'].includes(outcome);
   if(needsReview&&q.phase==='initial'&&s.config.feedback!=='exam'){
@@ -121,16 +177,17 @@ export function validateBackup(data,validIds){
   const time=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
   const id=v=>Number.isInteger(v)&&validIds.has(v);
   const meaningCheck=validMeaningCheck;
-  const event=v=>obj(v)&&id(v.id)&&MODES.includes(v.mode)&&OUTCOMES.includes(v.outcome)&&['initial','retest'].includes(v.phase)&&time(v.at)&&(v.answer===undefined||typeof v.answer==='string')&&(v.meaningCheck===undefined||(v.mode==='recall'&&meaningCheck(v.meaningCheck)));
+  const event=v=>obj(v)&&(v.dailyReview===undefined||typeof v.dailyReview==='boolean')&&id(v.id)&&MODES.includes(v.mode)&&OUTCOMES.includes(v.outcome)&&['initial','retest'].includes(v.phase)&&time(v.at)&&(v.answer===undefined||typeof v.answer==='string')&&(v.meaningCheck===undefined||(v.mode==='recall'&&meaningCheck(v.meaningCheck)));
   if(!obj(data)||data.version!==1||!obj(data.stats)||!Array.isArray(data.history)||!obj(data.settings)||!obj(data.overrides))fail();
   for(const [key,s] of Object.entries(data.stats)){
     if(!id(Number(key))||!obj(s)||!count(s.errors)||!time(s.lastAttempt)||!obj(s.modes))fail();
     for(const [name,m] of Object.entries(s.modes)){
-      if(!MODES.includes(name)||!obj(m)||!['attempts','correct','assisted','wrong','skipped','remembered','stage'].every(k=>count(m[k]))||m.stage>4||!time(m.due)||!time(m.lastFailure)||!Array.isArray(m.independentDays)||!m.independentDays.every(d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)))fail();
+      if(!MODES.includes(name)||!obj(m)||!['attempts','correct','assisted','wrong','skipped','remembered','stage'].every(k=>count(m[k]))||m.stage>4||!time(m.due)||(m.shortRetry!==undefined&&typeof m.shortRetry!=='boolean')||!time(m.lastFailure)||!Array.isArray(m.independentDays)||!m.independentDays.every(d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)))fail();
     }
   }
   if(!data.history.every(event))fail();
   const st=data.settings;
+  if(st.reviewLimit!==undefined&&!reviewLimits.includes(st.reviewLimit))fail();
   if(st.selectedIds!==undefined&&(!Array.isArray(st.selectedIds)||!st.selectedIds.every(id)))fail();
   if(typeof st.range!=='string'||!count(st.groupSize)||st.groupSize<1||st.groupSize>1000||!count(st.dailyGoal)||st.dailyGoal<1||st.dailyGoal>1000||typeof st.speed!=='number'||st.speed<0.5||st.speed>1.5||typeof st.voice!=='string'||!MODES.includes(st.mode)||!['sequential','random'].includes(st.order)||!['practice','exam'].includes(st.feedback)||!['all','new','wrong','due'].includes(st.filter))fail();
   for(const [key,v] of Object.entries(data.overrides)){
@@ -138,7 +195,7 @@ export function validateBackup(data,validIds){
   }
   if(data.active!==null){
     const s=data.active;
-    if(!obj(s)||typeof s.id!=='string'||!Array.isArray(s.ids)||!s.ids.length||!s.ids.every(id)||new Set(s.ids).size!==s.ids.length||!obj(s.config)||!MODES.includes(s.config.mode)||!['practice','exam'].includes(s.config.feedback)||!Array.isArray(s.queue)||!s.queue.length||!s.queue.every(q=>obj(q)&&s.ids.includes(q.id)&&['initial','retest'].includes(q.phase))||!count(s.cursor)||s.cursor>s.queue.length||typeof s.done!=='boolean'||s.done!==(s.cursor===s.queue.length)||!Array.isArray(s.answers)||!s.answers.every(e=>event(e)&&s.ids.includes(e.id)))fail();
+    if(!obj(s)||typeof s.id!=='string'||!Array.isArray(s.ids)||!s.ids.length||!s.ids.every(id)||new Set(s.ids).size!==s.ids.length||!obj(s.config)||(s.config.dailyReview!==undefined&&typeof s.config.dailyReview!=='boolean')||!MODES.includes(s.config.mode)||!['practice','exam'].includes(s.config.feedback)||!Array.isArray(s.queue)||!s.queue.length||!s.queue.every(q=>obj(q)&&s.ids.includes(q.id)&&['initial','retest'].includes(q.phase))||!count(s.cursor)||s.cursor>s.queue.length||typeof s.done!=='boolean'||s.done!==(s.cursor===s.queue.length)||!Array.isArray(s.answers)||!s.answers.every(e=>event(e)&&s.ids.includes(e.id)))fail();
     const c=s.current;
     if(!obj(c)||typeof c.input!=='string'||typeof c.correctionInput!=='string'||!['hinted','revealed','correcting','corrected'].every(k=>typeof c[k]==='boolean')||(c.feedback!==null&&!event(c.feedback)))fail();
     if(s.queue.some(q=>q.mode!==undefined&&!MODES.includes(q.mode)))fail();

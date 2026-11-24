@@ -1,4 +1,4 @@
-import {emptyState,parseRange,grade,createSession,answerSession,nextQuestion,dueIds,validateBackup,diffLetters,dayKey,MODES,switchQuestionMode} from './core.js';
+import {emptyState,parseRange,grade,createSession,answerSession,nextQuestion,dueIds,dailyReviewPlan,DEFAULT_REVIEW_LIMIT,effectiveDue,validateBackup,diffLetters,dayKey,MODES,switchQuestionMode} from './core.js';
 import {escapeHtml as e,icon,modeNames,outcomeNames,outcomeBadge,button} from './ui.js';
 import {speak,stopSpeech,voices} from './speech.js';
 import {assessMeaning,recallAid} from './meaning.js';
@@ -37,13 +37,14 @@ function daily(){return state.history.filter(h=>dayKey(h.at)===dayKey());}
 function statStatus(id){
   const s=state.stats[id];if(!s)return '<span class="status">未练习</span>';
   const m=Object.values(s.modes);
-  if(m.some(v=>v.due<=Date.now()))return '<span class="status warn">待复习</span>';
+  if(m.some(v=>effectiveDue(v)>0&&effectiveDue(v)<=Date.now()))return '<span class="status warn">待复习</span>';
   if(m.some(v=>v.stage>=3))return '<span class="status good">有维度渐稳</span>';
   return '<span class="status blue">巩固中</span>';
 }
 function dueText(id){
   const modes=Object.values(state.stats[id]?.modes??{});if(!modes.length)return '尚未练习';
-  const due=Math.min(...modes.map(m=>m.due));
+  const due=Math.min(...modes.map(effectiveDue).filter(t=>t>0));
+  if(!Number.isFinite(due))return '暂无复习安排';
   if(due<=Date.now())return '现在可复习';
   if(due-Date.now()<60*60000)return `${Math.max(1,Math.ceil((due-Date.now())/60000))} 分钟后`;
   return new Date(due).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' 复习';
@@ -68,7 +69,7 @@ function render(){
   const wrong=Object.values(state.stats).filter(s=>s.errors>0).length;
   const nav=[['home','home','今日学习'],['library','book','我的词库'],['mistakes','repeat','错词本'],['settings','settings','学习设置']];
   const activeNav=['training','results'].includes(view)?'home':view;
-  app.innerHTML=`<div class="shell"><aside class="sidebar"><a href="#home" class="brand"><span class="brand-mark">${icon('book')}</span><div><div class="brand-name">词间</div><div class="brand-sub">WORDSPACE</div></div></a><div class="book-tag"><strong>CET-6</strong> <span class="muted"> / 我的六级词表</span></div><div class="nav-label">学习空间</div><nav class="nav" aria-label="主要导航">${nav.map(([id,ic,label])=>`<a href="#${id}" class="${activeNav===id?'active':''}" ${activeNav===id?'aria-current="page"':''}>${icon(ic)}<span>${label}</span>${id==='mistakes'&&wrong?`<span class="count">${wrong}</span>`:''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="save-note">${icon('shield')}记录保存在此浏览器</div><p>一个单词，一次更牢的记忆。</p></div></aside><main class="main"><header class="topbar"><span class="location">我的学习空间 <span style="margin:0 9px;color:#b7c0cf">/</span> ${nav.find(x=>x[0]===activeNav)?.[2]}</span><a class="mobile-brand" href="#home">${icon('book')}词间</a><div class="flex"><span>${new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}</span><span class="avatar">学</span></div></header>${storageError?`<div class="error-box">${e(storageError)}</div>`:''}${unreadableBackup?`<div class="error-box">已有记录无法读取，为避免覆盖，当前练习不会保存。请在设置下载原始记录后处理。</div>`:''}${conflict?`<div class="error-box">另一标签页更新了学习记录。请刷新此页后继续，以免覆盖进度。${button('刷新','reload','soft')}</div>`:''}${view==='home'?homeView():view==='library'?libraryView():view==='mistakes'?mistakesView():view==='settings'?settingsView():view==='training'?trainingView():resultsView()}</main></div>`;
+  app.innerHTML=`<div class="shell"><aside class="sidebar"><a href="#home" class="brand"><span class="brand-mark">${icon('book')}</span><div><div class="brand-name">词间</div><div class="brand-sub">WORDSPACE</div></div></a><div class="book-tag"><strong>CET-6</strong> <span class="muted"> / 我的六级词表</span></div><div class="nav-label">学习空间</div><nav class="nav" aria-label="主要导航">${nav.map(([id,ic,label])=>`<a href="#${id}" class="${activeNav===id?'active':''}" ${activeNav===id?'aria-current="page"':''}>${icon(ic)}<span>${label}</span>${id==='mistakes'&&wrong?`<span class="count">${wrong}</span>`:''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="save-note">${icon('shield')}记录保存在此浏览器</div></div></aside><main class="main"><header class="topbar"><span class="location">我的学习空间 <span style="margin:0 9px;color:#b7c0cf">/</span> ${nav.find(x=>x[0]===activeNav)?.[2]}</span><a class="mobile-brand" href="#home">${icon('book')}词间</a><div class="flex"><span>${new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}</span></div></header>${storageError?`<div class="error-box">${e(storageError)}</div>`:''}${unreadableBackup?`<div class="error-box">已有记录无法读取，为避免覆盖，当前练习不会保存。请在设置下载原始记录后处理。</div>`:''}${conflict?`<div class="error-box">另一标签页更新了学习记录。请刷新此页后继续，以免覆盖进度。${button('刷新','reload','soft')}</div>`:''}${view==='home'?homeView():view==='library'?libraryView():view==='mistakes'?mistakesView():view==='settings'?settingsView():view==='training'?trainingView():resultsView()}</main></div>`;
   document.title=`${view==='training'?'专注练习':view==='results'?'本轮结果':nav.find(x=>x[0]===activeNav)?.[2]} · 词间`;
   if(view==='training'&&pendingCheck){
     const card=document.querySelector('.question-card');card.setAttribute('aria-busy','true');
@@ -78,22 +79,46 @@ function render(){
   if(view==='training'&&!pendingCheck)requestAnimationFrame(()=>{document.querySelector('#answer, #correction-answer')?.focus({preventScroll:true});});
 }
 
+function reviewOverview(){
+  const plan=dailyReviewPlan(state),seen=Object.keys(state.stats).length;
+  const active=state.active;
+  const resume=active&&!active.done&&active.config.dailyReview===true;
+  const pendingWords=resume?active.queue.slice(active.cursor+(active.current.feedback?1:0)).filter(q=>q.phase==='initial').length:0;
+  let title,detail,action,label;
+  if(resume){
+    title='继续上次的复习';
+    detail=pendingWords?`本组还有 ${pendingWords} 个词待作答，已保存上次的位置。`:'本组单词已全部作答，可以继续订正、复测或查看结果。';
+    action='resume';label='继续复习';
+  }else if(plan.items.length){
+    title=`今天复习 <strong>${plan.items.length}</strong> 个词`;
+    detail=`本组有 ${plan.remainingDue} 个到期词`+(plan.earlyCount?`，另有 ${plan.earlyCount} 个原定明天复习的词提前巩固。`:'，从最早到期的词开始。');
+    action='review-due';label='开始今日复习';
+  }else{
+    title=plan.completed?'今天的复习已完成':seen?'当前没有待复习的词':'从第一组单词开始';
+    detail=plan.completed?`今天已复习 ${plan.completed} 个不同的词。`:seen?'下次到期时，复习词单会出现在这里。':'先选一组六级词练习，学过的词会按间隔进入每日复习。';
+    action='practice-setup';label=seen?'自选单词练习':'选择练习范围';
+  }
+  return `<section class="review-hero" aria-labelledby="review-title"><div class="review-copy"><p class="review-kicker">${icon('calendar')} 每日复习</p><h1 id="review-title">${title}</h1><p class="review-note">${detail}</p><div class="review-actions">${button(label,action,'primary')}${button('每日上限 '+plan.limit+' 词','review-settings','ghost')}</div></div><div class="review-art" aria-hidden="true"><i></i><i></i><i></i></div></section>
+    <div class="progress-strip"><div class="strip-item"><span>今日已复习</span><strong>${plan.completed} <small>词</small></strong></div><div class="strip-item"><span>顺延待复习</span><strong>${plan.backlog} <small>词</small></strong></div><div class="strip-item"><span>累计练过</span><strong>${seen} <small>/ ${words.length}</small></strong></div></div>`;
+}
+
 function homeView(){
-  const seen=Object.keys(state.stats).length,due=dueIds(state).length,todayCount=new Set(daily().map(h=>h.id)).size;
+  const todayCount=new Set(daily().map(h=>h.id)).size;
   const {ids,error}=selection();const s=state.settings,n=Math.min(ids.length,s.groupSize);
-  const pending=state.active&&!state.active.done;
-  return `<div class="page-head"><div><h1>今天，也让记忆更进一步。</h1><p>选一组单词，从一次主动回忆开始。</p></div><span class="chip">${icon('book')}六级高频词 · ${words.length} 条</span></div>
-    ${pending?`<div class="resume-banner"><p><strong>上次的练习还在这里</strong><br>${modeNames[state.active.config.mode]} · 已完成 ${state.active.cursor} / ${state.active.queue.length} 题</p>${button('继续练习 '+icon('arrow'),'resume','soft')}</div>`:''}
-    <div class="metrics"><div class="card metric"><div><div class="metric-label">累计练过</div><div class="metric-value">${seen}<span>/ ${words.length} 词</span></div></div><div class="metric-icon">${icon('book')}</div></div><div class="card metric"><div><div class="metric-label">现在待复习</div><div class="metric-value">${due}<span>词</span></div></div><div class="metric-icon lime">${icon('repeat')}</div></div><div class="card metric"><div><div class="metric-label">历史错词</div><div class="metric-value">${Object.values(state.stats).filter(x=>x.errors>0).length}<span>词</span></div></div><div class="metric-icon rose">${icon('pen')}</div></div></div>
-    <div class="home-grid"><section class="card practice-card"><div class="card-heading"><h2>开始一组练习</h2><span class="step">01 / 选词与模式</span></div>
+  const pending=state.active&&!state.active.done&&!state.active.config.dailyReview;
+  lastOverview=reviewOverview();
+  return `<div id="review-overview">${lastOverview}</div>
+    ${pending?`<div class="resume-banner"><p><strong>上次的练习还在这里</strong><br>${modeNames[state.active.config.mode]} · 已完成 ${state.active.cursor} / ${state.active.queue.length} 题</p>${button('继续练习','resume','soft')}</div>`:''}
+    <div class="home-grid"><section class="card practice-card"><div class="card-heading"><h2>自选练习</h2>${icon('pen')}</div>
       <label class="field-label" for="range-input">这次想练哪些词？</label><div class="range-row"><input class="input mono" id="range-input" name="range" value="${e(s.range)}" placeholder="例如 1-50, 101-120" aria-describedby="range-summary">${button('预览词单','preview')}</div>
       <div class="presets">${['1-50','51-100','101-150'].map(r=>`<button class="preset" data-action="preset" data-value="${r}">${r.replace('-','—')}</button>`).join('')}<button class="preset" data-action="library">${icon('search')} 手动选词</button>${manual.size?`<button class="preset" data-action="clear-manual">取消手选 ${manual.size} 词</button>`:''}</div>
       <div class="range-summary ${error?'error':''}" id="range-summary">${error?e(error):`${manual.size?'手动选择':'原表编号'} · 范围内 ${ids.length} 个符合条件的词，本组练 ${n} 个`}</div>
       <div class="divider"></div><span class="field-label">选择练习方式</span><div class="mode-grid" role="group" aria-label="练习方式">${[['dictation','headphones','听发音，写单词'],['meaning','pen','看释义，想拼写'],['recall','layers','看英文，写词义']].map(([mode,ic,sub])=>`<button class="mode ${s.mode===mode?'selected':''}" data-action="mode" data-value="${mode}" aria-pressed="${s.mode===mode}">${icon(ic)}<strong>${modeNames[mode]}</strong><span>${sub}</span></button>`).join('')}</div>
       <div class="option-grid"><label>每组词数<select data-setting="groupSize" aria-label="每组词数">${[10,20,30,50,100,1000].map(n=>`<option value="${n}" ${s.groupSize===n?'selected':''}>${n===1000?'范围内全部':n+' 个单词'}</option>`).join('')}</select></label><label>练习顺序<select data-setting="order" aria-label="练习顺序"><option value="sequential" ${s.order==='sequential'?'selected':''}>原表顺序</option><option value="random" ${s.order==='random'?'selected':''}>随机顺序</option></select></label><label>范围内筛选<select data-setting="filter" aria-label="范围内筛选">${[['all','全部单词'],['new','尚未练习'],['wrong','历史错词'],['due','现在待复习']].map(([v,t])=>`<option value="${v}" ${s.filter===v?'selected':''}>${t}</option>`).join('')}</select></label></div>
       <div class="flex between wrap"><label class="small flex"><input type="checkbox" class="check" id="exam-mode" ${s.feedback==='exam'?'checked':''}>测验模式：整组结束后反馈</label><span class="small muted">${s.mode==='recall'?'中文输入 · 接受常见近义表达':'默认逐题纠错'}</span></div>
-      <div class="start-line">${button(`开始练习${icon('arrow')}`,'start','primary full',error||!ids.length?'disabled':'')}<span class="small" id="batch-count">本组 ${n} 词</span></div>
-    </section><aside class="home-aside"><div class="stack"><section class="card daily-card"><div class="eyebrow">TODAY’S FOCUS</div><h2 class="daily-title">今天的小目标</h2><div class="daily-progress"><strong>${todayCount}</strong><span>/ ${s.dailyGoal} 个词</span></div><div class="track" role="progressbar" aria-label="今日练习进度" aria-valuenow="${Math.min(todayCount,s.dailyGoal)}" aria-valuemin="0" aria-valuemax="${s.dailyGoal}"><span style="width:${Math.min(100,todayCount/s.dailyGoal*100)}%"></span></div><p class="small">${todayCount>=s.dailyGoal?'今日目标已完成，给记忆留一点间隔。':'每天一点，让单词慢慢变熟悉。'}</p></section><section class="card"><div class="flex between"><h3>先巩固，再向前</h3>${icon('repeat')}</div><div class="review-list"><div class="review-list-item"><span>01</span><div>到期复习<div class="sub">到了再次回忆的时候</div></div><b>${due}</b></div><div class="review-list-item"><span>02</span><div>订正错词<div class="sub">从不熟悉的地方开始</div></div><b>${Object.values(state.stats).filter(x=>x.errors>0).length}</b></div></div>${button('复习到期单词 '+icon('arrow'),'review-due','soft full',!due?'disabled':'')}<p class="field-help">独立入口：从全词库选到期词，每次最多 ${s.groupSize===1000?'全部':s.groupSize} 个。</p></section></div><div class="source-note">来自你的《六级1000高频词》<br>实际 ${words.length} 条 · 原表缺少 #677 · 保留重复词<br><button class="link-button" data-action="audit">查看词表核对记录 ${icon('chevron')}</button></div></aside></div>`;
+      <div class="start-line">${button(`开始练习`,'start','primary full',error||!ids.length?'disabled':'')}<span class="small" id="batch-count">本组 ${n} 词</span></div>
+    </section><aside class="home-aside"><div class="stack"><section class="card daily-card"><div class="card-heading"><h2 class="daily-title">今日总练习量</h2>${icon('chart')}</div><div class="daily-progress"><strong>${todayCount}</strong><span>/ ${s.dailyGoal} 词</span></div><div class="track" role="progressbar" aria-label="今日练习进度" aria-valuenow="${Math.min(todayCount,s.dailyGoal)}" aria-valuemin="0" aria-valuemax="${s.dailyGoal}"><span style="width:${Math.min(100,todayCount/s.dailyGoal*100)}%"></span></div><p class="small">自选练习和复习合计，同一词只计一次。</p></section>
+      <section class="card"><div class="card-heading"><h2>我的词表</h2>${icon('book')}</div><p>六级 1000 高频词</p><p class="field-help">收录 ${words.length} 个词条，沿用原表编号。</p>${button('浏览词库','library','soft')}</section></div></aside></div>`;
 }
 
 function libraryView(){
@@ -137,7 +162,7 @@ function trainingView(){
       }
     }
   }
-  return `<div class="training-wrap"><div class="training-top"><div><span class="eyebrow">FOCUS SESSION</span><h1 style="margin-top:6px">${modeNames[mode]}</h1></div>${button(icon('pause')+' 暂停并保存','pause','ghost')}</div><div class="flex between small muted"><span>${s.config.label?e(s.config.label):`本组 ${s.ids.length} 个词`} · ${exam?'测验模式':'逐题练习'}</span><span>第 ${s.cursor+1} / ${s.queue.length} 题</span></div><div class="training-progress"><span style="width:${s.cursor/s.queue.length*100}%"></span></div><section class="card question-card"><div class="question-meta"><span>原表 #${w.id}</span><span>${q.phase==='retest'?'间隔复测':'首次作答'}${c.hinted?' · 已提示':''}</span></div>${body}</section><div class="training-footer"><kbd>Enter</kbd> 提交 / 下一词 <span style="margin:0 10px">·</span><kbd>Alt</kbd> +<kbd>P</kbd> 重播<br>退出或刷新后，可以从当前题继续。</div></div>`;
+  return `<div class="training-wrap"><div class="training-top"><div><span class="eyebrow">FOCUS SESSION</span><h1 style="margin-top:6px">${modeNames[mode]}</h1></div>${button(icon('pause')+' 暂停并保存','pause','ghost')}</div><div class="flex between small muted"><span>${s.config.label?e(s.config.label):`本组 ${s.ids.length} 个词`} · ${exam?'测验模式':'逐题练习'}</span><span>第 ${s.cursor+1} / ${s.queue.length} 题${s.config.dailyReview&&s.queue.length>s.ids.length?`（含 ${s.queue.length-s.ids.length} 次复测）`: ''}</span></div><div class="training-progress"><span style="width:${s.cursor/s.queue.length*100}%"></span></div><section class="card question-card"><div class="question-meta"><span>原表 #${w.id}</span><span>${q.phase==='retest'?'间隔复测':'首次作答'}${c.hinted?' · 已提示':''}</span></div>${body}</section><div class="training-footer"><kbd>Enter</kbd> 提交 / 下一词 <span style="margin:0 10px">·</span><kbd>Alt</kbd> +<kbd>P</kbd> 重播<br>退出或刷新后，可以从当前题继续。</div></div>`;
 }
 
 function resultsView(){
@@ -145,12 +170,12 @@ function resultsView(){
   const good=first.filter(a=>a.outcome==='correct').length,help=first.filter(a=>a.outcome==='assisted').length,bad=first.filter(a=>['wrong','forgot','uncertain'].includes(a.outcome)).length,skip=first.filter(a=>a.outcome==='skipped').length;
   const recall=first.filter(a=>a.mode==='recall'&&['remembered','uncertain','forgot'].includes(a.outcome)).length;
   const mistakeIds=[...new Set(first.filter(a=>!['correct','remembered'].includes(a.outcome)).map(a=>a.id))];
-  return `<div class="training-wrap"><div class="result-header"><span class="completion-icon">${icon('check')}</span><h1>这一组，练完了。</h1><p class="muted small">完成 ${first.length} 个词${retests.length?`，另做了 ${retests.length} 次间隔复测`:''}。练完是一小步，隔天再见更重要。</p></div><div class="card"><div class="result-metrics"><div><strong class="blue">${good}</strong><span>首次独立答对</span></div><div><strong>${help}</strong><span>提示后完成</span></div><div><strong style="color:var(--red)">${bad}</strong><span>答错 / 待巩固</span></div><div><strong>${skip}</strong><span>跳过</span></div></div>${recall?`<div class="note-box">旧版词义回忆 ${recall} 词，其中自评记得 ${first.filter(a=>a.outcome==='remembered').length} 词；自评不计入独立拼写正确率。</div>`:''}<div class="flex wrap" style="margin-bottom:24px">${mistakeIds.length?button('只练本轮待巩固词 ('+mistakeIds.length+')','review-session','primary'):''}${button('返回今日学习','home','ghost')}</div><div class="card-heading"><h2>逐词回顾</h2><span class="small muted">统计以首次作答为准</span></div>${first.map(a=>{const w=wordAt(a.id);const again=retests.filter(r=>r.id===a.id);return `<div class="result-row"><div><strong>${e(w.word)}</strong> <span class="small muted">#${w.id}</span>${a.mode==='recall'?recallReference(w):`<p>${e(w.meaning)}</p>`}</div><div class="result-input"><p>${modeNames[a.mode]}${a.answer?` · 你的输入：${e(a.answer)}`:''}</p>${again.length?`<p>复测：${outcomeNames[again.at(-1).outcome]}</p>`:''}<p>${dueText(w.id)}</p></div>${outcomeBadge(a.outcome,a.mode)}${a.mode==='recall'&&!['correct','remembered'].includes(a.outcome)?`<details class="recall-result"><summary>查看释义与记忆方法</summary>${meaningFeedback(w,a)}${memoryCard(w)}</details>`:''}</div>`;}).join('')}</div></div>`;
+  return `<div class="training-wrap"><div class="result-header"><span class="completion-icon">${icon('check')}</span><h1>这一组，练完了。</h1><p class="muted small">完成 ${first.length} 个词${retests.length?`，另做了 ${retests.length} 次间隔复测`:''}。${s.config.dailyReview&&dailyReviewPlan(state).backlog?'其余到期词会在以后的复习中优先安排。':''}</p></div><div class="card"><div class="result-metrics"><div><strong class="blue">${good}</strong><span>首次独立答对</span></div><div><strong>${help}</strong><span>提示后完成</span></div><div><strong style="color:var(--red)">${bad}</strong><span>答错 / 待巩固</span></div><div><strong>${skip}</strong><span>跳过</span></div></div>${recall?`<div class="note-box">旧版词义回忆 ${recall} 词，其中自评记得 ${first.filter(a=>a.outcome==='remembered').length} 词；自评不计入独立拼写正确率。</div>`:''}<div class="flex wrap" style="margin-bottom:24px">${mistakeIds.length?button('只练本轮待巩固词 ('+mistakeIds.length+')','review-session','primary'):''}${button('返回今日学习','home','ghost')}</div><div class="card-heading"><h2>逐词回顾</h2><span class="small muted">统计以首次作答为准</span></div>${first.map(a=>{const w=wordAt(a.id);const again=retests.filter(r=>r.id===a.id);return `<div class="result-row"><div><strong>${e(w.word)}</strong> <span class="small muted">#${w.id}</span>${a.mode==='recall'?recallReference(w):`<p>${e(w.meaning)}</p>`}</div><div class="result-input"><p>${modeNames[a.mode]}${a.answer?` · 你的输入：${e(a.answer)}`:''}</p>${again.length?`<p>复测：${outcomeNames[again.at(-1).outcome]}</p>`:''}<p>${dueText(w.id)}</p></div>${outcomeBadge(a.outcome,a.mode)}${a.mode==='recall'&&!['correct','remembered'].includes(a.outcome)?`<details class="recall-result"><summary>查看释义与记忆方法</summary>${meaningFeedback(w,a)}${memoryCard(w)}</details>`:''}</div>`;}).join('')}</div></div>`;
 }
 
 function settingsView(){
   const s=state.settings,vs=voices();
-  return `<div class="page-head"><div><h1>学习设置</h1><p>让练习适合你的节奏，也照顾好你的学习记录。</p></div></div><div class="settings-grid"><div class="stack"><section class="card"><div class="card-heading"><h2>节奏与发音</h2>${icon('settings')}</div><div class="settings-form"><label>每日目标（不同单词数）<input class="input" type="number" id="daily-goal" min="1" max="1000" value="${s.dailyGoal}"></label><label>发音速度<select data-setting="speed" aria-label="发音速度">${[0.6,0.75,0.85,1,1.15].map(n=>`<option value="${n}" ${s.speed===n?'selected':''}>${n}× ${n===0.85?' · 推荐':''}</option>`).join('')}</select></label><label>英语语音<select data-setting="voice" aria-label="英语语音"><option value="">内置美式发音 · Microsoft Zira</option>${vs.map(v=>`<option value="${e(v.voiceURI)}" ${s.voice===v.voiceURI?'selected':''}>${e(v.name)} · ${e(v.lang)}${v.localService?' · 设备语音':' · 可能联网'}</option>`).join('')}</select></label><div>${button(icon('sound')+' 试听发音','test-speech','soft')}<p class="field-help">默认使用内置 Microsoft Zira 美式合成发音，首次加载需联网；不是词表配套的真人录音。${vs.length?`也可选用检测到的 ${vs.length} 个设备英语语音。`:'当前未检测到额外设备英语语音。'} 修改英文词头后，发音需要设备语音支持。</p></div></div></section><section class="card"><div class="card-heading"><h2>学习记录与备份</h2>${icon('shield')}</div><p class="small muted">当前浏览器保存 ${state.history.length} 条作答记录。更换设备、浏览器或网址不会自动同步；清理浏览器数据可能删除记录。</p><div class="flex wrap" style="margin-top:20px">${button(icon('download')+' 导出备份','export','primary')}${button(icon('upload')+' 导入备份','import','ghost')}</div><input type="file" id="import-file" accept="application/json,.json" hidden><p class="field-help">导入前会验证内容，并要求确认覆盖。建议先导出当前记录。</p>${unreadableBackup?`<div class="error-box">旧记录无法读取。${button('下载原始记录','export-raw','ghost')}${button('重新初始化','reset-invalid','danger')}</div>`:''}</section></div><div class="stack"><section class="card"><div class="card-heading"><h2>复习是怎样安排的？</h2></div><ol class="help-list"><li>答错、跳过或使用提示后，约 10 分钟后安排再练。本轮还会穿插一次复测。</li><li>跨天无提示答对，间隔逐步采用 1、3、7、14 天。同一天重复答对和本轮复测不推进阶段。</li><li>听音拼写、看义拼写、词义默写分别保存；词义默写接受参考释义和常见近义表达，旧版自评记录单独保留。</li><li>历史错误不会因为一次答对而消失。“有维度渐稳”表示某个维度达到第 3 阶段，不表示全面掌握。</li></ol><p class="field-help">这是便于开始使用的产品规则，可根据实际学习效果继续调整。</p></section><section class="card"><div class="card-heading"><h2>这份词表</h2><span class="chip">PDF · ${data.source.pages} 页</span></div><p class="small muted">${e(data.source.filename)}</p><div class="audit-row"><span>实际词条</span><strong>${words.length}</strong></div><div class="audit-row"><span>不同词头</span><strong>${new Set(words.map(w=>w.word.toLowerCase())).size}</strong></div><div class="audit-row"><span>原文带疑点</span><strong>${words.filter(w=>w.issues.length).length}</strong></div><p class="field-help">原表缺少编号 677。export、inferior 各出现两次，均按原编号保留。考频仅转录原资料标注。</p><button class="link-button" data-action="audit">查看完整核对说明 ${icon('chevron')}</button></section></div></div>`;
+  return `<div class="page-head"><div><h1>学习设置</h1><p>让练习适合你的节奏，也照顾好你的学习记录。</p></div></div><div class="settings-grid"><div class="stack"><section class="card"><div class="card-heading"><h2>节奏与发音</h2>${icon('settings')}</div><div class="settings-form"><label>每日复习上限<select data-setting="reviewLimit">${[10,20,30,40,50].map(n=>`<option value="${n}" ${(s.reviewLimit??DEFAULT_REVIEW_LIMIT)===n?'selected':''}>${n} 词</option>`).join('')}</select>${state.active?.config.dailyReview&&!state.active.done?'<span class="field-help">当前复习已排好，更改上限会在下一组生效。</span>':''}</label><label>每日总练习目标（不同单词数）<input class="input" type="number" id="daily-goal" min="1" max="1000" value="${s.dailyGoal}"></label><label>发音速度<select data-setting="speed" aria-label="发音速度">${[0.6,0.75,0.85,1,1.15].map(n=>`<option value="${n}" ${s.speed===n?'selected':''}>${n}× ${n===0.85?' · 推荐':''}</option>`).join('')}</select></label><label>英语语音<select data-setting="voice" aria-label="英语语音"><option value="">内置美式发音 · Microsoft Zira</option>${vs.map(v=>`<option value="${e(v.voiceURI)}" ${s.voice===v.voiceURI?'selected':''}>${e(v.name)} · ${e(v.lang)}${v.localService?' · 设备语音':' · 可能联网'}</option>`).join('')}</select></label><div>${button(icon('sound')+' 试听发音','test-speech','soft')}<p class="field-help">默认使用内置 Microsoft Zira 美式合成发音，首次加载需联网；不是词表配套的真人录音。${vs.length?`也可选用检测到的 ${vs.length} 个设备英语语音。`:'当前未检测到额外设备英语语音。'} 修改英文词头后，发音需要设备语音支持。</p></div></div></section><section class="card"><div class="card-heading"><h2>学习记录与备份</h2>${icon('shield')}</div><p class="small muted">当前浏览器保存 ${state.history.length} 条作答记录。更换设备、浏览器或网址不会自动同步；清理浏览器数据可能删除记录。</p><div class="flex wrap" style="margin-top:20px">${button(icon('download')+' 导出备份','export','primary')}${button(icon('upload')+' 导入备份','import','ghost')}</div><input type="file" id="import-file" accept="application/json,.json" hidden><p class="field-help">导入前会验证内容，并要求确认覆盖。建议先导出当前记录。</p>${unreadableBackup?`<div class="error-box">旧记录无法读取。${button('下载原始记录','export-raw','ghost')}${button('重新初始化','reset-invalid','danger')}</div>`:''}</section></div><div class="stack"><section class="card"><div class="card-heading"><h2>复习是怎样安排的？</h2></div><ol class="help-list"><li>每日复习按本地日期安排，优先复习最早到期的词，超出上限的留到以后。数量不足时，可提前一天巩固已学词。</li><li>同一个词在每日复习中首次作答占一个名额，订正和复测不重复计数。自选练习使用单独的每组词数。</li><li>答错、跳过或使用提示后，约 10 分钟后安排再练。本轮还会穿插一次复测。</li><li>跨天无提示答对，间隔逐步采用 1、3、7、14 天。同一天重复答对和本轮复测不推进阶段。</li><li>听音拼写、看义拼写、词义默写分别保存；词义默写接受参考释义和常见近义表达，旧版自评记录单独保留。</li><li>历史错误不会因为一次答对而消失。“有维度渐稳”表示某个维度达到第 3 阶段，不表示全面掌握。</li></ol><p class="field-help">这是便于开始使用的产品规则，可根据实际学习效果继续调整。</p></section><section class="card"><div class="card-heading"><h2>这份词表</h2><span class="chip">PDF · ${data.source.pages} 页</span></div><p class="small muted">${e(data.source.filename)}</p><div class="audit-row"><span>实际词条</span><strong>${words.length}</strong></div><div class="audit-row"><span>不同词头</span><strong>${new Set(words.map(w=>w.word.toLowerCase())).size}</strong></div><div class="audit-row"><span>原文带疑点</span><strong>${words.filter(w=>w.issues.length).length}</strong></div><p class="field-help">原表缺少编号 677。export、inferior 各出现两次，均按原编号保留。考频仅转录原资料标注。</p><button class="link-button" data-action="audit">查看完整核对说明 ${icon('chevron')}</button></section></div></div>`;
 }
 
 function showAudit(){
@@ -173,16 +198,19 @@ function openPreview(){
   modal(`本次范围 · ${selected.length} 个词`,`<p class="small muted" style="margin-bottom:15px">${manual.size?'手动勾选':`原表编号 ${e(state.settings.range)}`} · 按范围内筛选结果展示${ids.includes(676)&&!ids.includes(677)&&ids.includes(678)?'；原表缺 #677':''}。每组最多 ${state.settings.groupSize===1000?'全部':state.settings.groupSize} 词。</p><div class="word-preview">${selected.map(w=>`<div class="preview-word"><div><span>#${w.id}</span> <b>${e(w.word)}</b><p class="small muted">${e(w.meaning)}</p></div></div>`).join('')||'<p class="muted">暂无符合条件的单词。</p>'}</div>`,button('关闭','close-modal','ghost'));
 }
 
-function beginSession(ids,config={}){
+function beginSession(ids,config={},reviewItems=null){
   if(conflict||unreadableBackup){toast('请先处理页面上方的记录提示。');return;}
   if(!ids.length){toast('没有符合条件的单词，请调整范围或筛选。');return;}
   const proceed=()=>{
     let chosen=[...new Set(ids)].filter(id=>validIds.has(id));
     if(state.settings.order==='random'&&!config.review){for(let i=chosen.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[chosen[i],chosen[j]]=[chosen[j],chosen[i]];}}
-    chosen=chosen.slice(0,state.settings.groupSize);
+    if(!reviewItems)chosen=chosen.slice(0,state.settings.groupSize);
     const base={mode:state.settings.mode,feedback:state.settings.feedback,...config};
     state.active=createSession(chosen,base);
-    if(config.review){
+    if(reviewItems){
+      const modes=new Map(reviewItems.map(item=>[item.id,item.mode]));
+      for(const q of state.active.queue)q.mode=modes.get(q.id);
+    }else if(config.review){
       for(const q of state.active.queue){
         const modes=Object.entries(state.stats[q.id]?.modes??{}).sort((a,b)=>a[1].due-b[1].due);
         if(modes.length)q.mode=modes[0][0];
@@ -299,7 +327,13 @@ document.addEventListener('click',event=>{
     if(action==='play')playWord();
     if(action==='play-word')playWord(id);
     if(action==='test-speech')speak('episode',state.settings,(status,message)=>{if(status==='error')toast(message);},'./audio/21.mp3');
-    if(action==='review-due')beginSession(dueIds(state).sort((a,b)=>Math.min(...Object.values(state.stats[a].modes).map(m=>m.due))-Math.min(...Object.values(state.stats[b].modes).map(m=>m.due))),{review:true,feedback:'practice',label:'全词库到期复习'});
+    if(action==='review-due'){
+      const {items}=dailyReviewPlan(state);
+      if(items.length)beginSession(items.map(item=>item.id),{review:true,dailyReview:true,feedback:'practice',label:'每日复习 · '+items.length+' 词'},items);
+      else render();
+    }
+    if(action==='practice-setup'){document.querySelector('#range-input').focus();document.querySelector('.practice-card').scrollIntoView({block:'start'});}
+    if(action==='review-settings'){navigate('settings');document.querySelector('[data-setting="reviewLimit"]').focus();}
     if(action==='review-wrong')beginSession(Object.keys(state.stats).map(Number).filter(id=>state.stats[id].errors>0).sort((a,b)=>state.stats[b].errors-state.stats[a].errors),{review:true,feedback:'practice',label:'历史错词复习'});
     if(action==='review-session')beginSession([...new Set(state.active.answers.filter(a=>a.phase==='initial'&&!['correct','remembered'].includes(a.outcome)).map(a=>a.id))],{feedback:'practice',mode:state.active.config.mode,label:'本轮待巩固词'});
     if(action==='hint'){state.active.current.hinted=true;save();render();}
@@ -334,7 +368,7 @@ document.addEventListener('input',event=>{
 
 document.addEventListener('change',event=>{
   const el=event.target;
-  if(el.dataset.setting){const key=el.dataset.setting;state.settings[key]=['groupSize','speed'].includes(key)?Number(el.value):el.value;save();render();}
+  if(el.dataset.setting){const key=el.dataset.setting;state.settings[key]=['groupSize','speed','reviewLimit'].includes(key)?Number(el.value):el.value;save();render();}
   if(el.id==='exam-mode'){state.settings.feedback=el.checked?'exam':'practice';save();render();}
   if(el.id==='library-filter'){libraryFilter=el.value;page=0;render();}
   if(el.dataset.select){const id=Number(el.dataset.select);el.checked?manual.add(id):manual.delete(id);save();render();}
@@ -365,6 +399,20 @@ document.addEventListener('keydown',event=>{
 window.addEventListener('hashchange',()=>{const next=location.hash.slice(1)||'home';if(next!==view){cancelAssessment();view=next;stopSpeech();speechState='idle';speechError='';render();window.scrollTo(0,0);}});
 window.addEventListener('storage',event=>{if(event.key===STORE){cancelAssessment();conflict=true;stopSpeech();render();}});
 window.addEventListener('beforeunload',()=>{cancelAssessment();stopSpeech();});
+// Let short retries appear even when the learner leaves the home page open.
+let lastOverview='';
+function refreshVisiblePlan(){
+  const overview=document.querySelector('#review-overview');
+  if(!overview||document.hidden||document.querySelector('dialog'))return;
+  const updated=reviewOverview();
+  if(lastOverview===updated)return;
+  const focused=overview.contains(document.activeElement)?document.activeElement.dataset.action:null;
+  overview.innerHTML=updated;
+  lastOverview=updated;
+  if(focused)overview.querySelector(`[data-action="${focused}"]`)?.focus({preventScroll:true});
+}
+setInterval(refreshVisiblePlan,60000);
+document.addEventListener('visibilitychange',refreshVisiblePlan);
 if('speechSynthesis'in window)speechSynthesis.addEventListener('voiceschanged',()=>{if(view==='settings'&&!document.querySelector('dialog'))render();});
 
 async function init(){
