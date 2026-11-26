@@ -11,6 +11,7 @@ const paths={
  shield:'<path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z"/><path d="m8 12 3 3 5-6"/>',
  arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',
  sound:'<path d="m11 4-6 5H2v6h3l6 5V4Zm4 4a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
+ soundOff:'<path d="m11 4-6 5H2v6h3l6 5V4Zm10 5-5 6m0-6 5 6"/>',
  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 11h18m-13 4h2m4 0h2"/>',
  target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -21,9 +22,12 @@ const paths={
  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/>',
  pause:'<path d="M8 5v14m8-14v14"/>',
  chevron:'<path d="m9 5 7 7-7 7"/>',
- chart:'<path d="M4 20V4m0 16h17M8 15v-4m5 4V6m5 9v-6"/>'
+ chart:'<path d="M4 20V4m0 16h17M8 15v-4m5 4V6m5 9v-6"/>',
+ sparkles:'<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 16 .9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16Z"/>',
+ flame:'<path d="M12 3c.5 3.5-2.5 5.2-2.5 8a3.5 3.5 0 0 0 7 0c0-2-1-3.5-2-4.8 2.5 1.3 4.5 3.8 4.5 7A7 7 0 1 1 5 13c0-4 3-7.5 7-10Z"/>',
+ trophy:'<path d="M8 21h8m-4-4v4m-5-9a5 5 0 0 0 10 0V4H7v8Z"/><path d="M7 6H4v3a3 3 0 0 0 3 3m10-6h3v3a3 3 0 0 1-3 3"/>'
 };
-export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]??paths.book}</svg>`;
+export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]??paths.book}</svg>`;
 export const modeNames={dictation:'听音拼写',meaning:'看义拼写',recall:'词义默写'};
 export const outcomeNames={correct:'独立答对',assisted:'提示后完成',wrong:'答错',skipped:'已跳过',remembered:'自评记得',uncertain:'自评模糊',forgot:'自评忘记'};
 export function outcomeBadge(outcome,mode){return `<span class="status ${outcome==='correct'?'good':outcome==='wrong'||outcome==='forgot'?'bad':outcome==='assisted'||outcome==='uncertain'?'warn':'blue'}">${mode==='recall'&&outcome==='wrong'?'待巩固':outcomeNames[outcome]??''}</span>`;}
