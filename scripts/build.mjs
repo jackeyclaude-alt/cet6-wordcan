@@ -9,7 +9,7 @@ const vocabulary=words.map(w=>({id:w.id,word:w.word,referenceMeaning:referenceMe
 await mkdir(path.join(dist,'client'),{recursive:true});
 await mkdir(path.join(dist,'server'),{recursive:true});
 for(const file of await readdir(dist,{withFileTypes:true})){
-  if((file.isFile()&&/\.(html|css|js|svg)$/.test(file.name))||['data','audio'].includes(file.name))await cp(path.join(dist,file.name),path.join(dist,'client',file.name),{recursive:true});
+  if((file.isFile()&&/\.(html|css|js|svg|woff2)$/.test(file.name))||['data','audio','fonts','vendor'].includes(file.name))await cp(path.join(dist,file.name),path.join(dist,'client',file.name),{recursive:true});
 }
 // The API is dependency-free; include the same tested implementation in one Worker module.
 const api=(await readFile(path.join(root,'server/meaning-api.js'),'utf8')).replace('export function createMeaningApi','function createMeaningApi');

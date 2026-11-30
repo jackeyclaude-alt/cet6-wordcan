@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,'../dist');
 const words=JSON.parse(await readFile(path.join(root,'data/words.json'),'utf8')).words;
 const aids=new Map(JSON.parse(await readFile(path.join(root,'data/recall.json'),'utf8')).map(a=>[a.id,a]));
 const api=createMeaningApi(words.map(w=>({...w,referenceMeaning:referenceMeaning({...w,recall:aids.get(w.id)})})));
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.mp3':'audio/mpeg'};
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.woff2':'font/woff2','.woff':'font/woff','.mp3':'audio/mpeg'};
 const server=http.createServer(async(req,res)=>{
   try{
     if(!['localhost:4173','127.0.0.1:4173'].includes(req.headers.host)){res.writeHead(403).end();return;}

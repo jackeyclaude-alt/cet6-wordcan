@@ -46,7 +46,7 @@ function ensureAudioContext() {
   return audioCtx;
 }
 
-function playTone(ctx, freq, startOffset, duration, peakGain = 0.05, type = 'sine') {
+function playTone(ctx, freq, startOffset, duration, peakGain = 0.045, type = 'sine') {
   const now = ctx.currentTime + startOffset;
   const osc = ctx.createOscillator();
   const overtone = ctx.createOscillator();
@@ -64,7 +64,7 @@ function playTone(ctx, freq, startOffset, duration, peakGain = 0.05, type = 'sin
   gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
   overtoneGain.gain.setValueAtTime(0.0001, now);
-  overtoneGain.gain.exponentialRampToValueAtTime(peakGain * 0.22, now + 0.01);
+  overtoneGain.gain.exponentialRampToValueAtTime(peakGain * 0.2, now + 0.01);
   overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + duration * 0.65);
 
   osc.connect(gain);
@@ -86,20 +86,20 @@ export function playCelebrationSound(kind, combo = 1) {
 
     if (kind === 'complete') {
       [523.25, 659.25, 783.99, 987.77, 1046.5].forEach((freq, i) => {
-        playTone(ctx, freq, i * 0.068, 0.42, i === 4 ? 0.065 : 0.048, 'triangle');
+        playTone(ctx, freq, i * 0.068, 0.42, i === 4 ? 0.06 : 0.045, 'triangle');
       });
       return;
     }
 
     if (kind === 'milestone') {
       [587.33, 739.99, 880.0, 1174.66].forEach((freq, i) => {
-        playTone(ctx, freq, i * 0.055, 0.34, 0.055, 'triangle');
+        playTone(ctx, freq, i * 0.055, 0.34, 0.05, 'triangle');
       });
       return;
     }
 
     if (kind === 'assisted' || kind === 'corrected') {
-      playTone(ctx, 783.99, 0, 0.22, 0.038, 'sine');
+      playTone(ctx, 783.99, 0, 0.22, 0.036, 'sine');
       return;
     }
 
@@ -107,22 +107,23 @@ export function playCelebrationSound(kind, combo = 1) {
       const semitoneBoost = Math.min(combo - 1, 5);
       const factor = Math.pow(2, semitoneBoost / 12);
       const base = 587.33 * Math.min(factor, 1.26);
-      playTone(ctx, base, 0, 0.19, 0.046, 'sine');
-      playTone(ctx, base * 1.25, 0.07, 0.28, 0.054, 'triangle');
+      playTone(ctx, base, 0, 0.19, 0.044, 'sine');
+      playTone(ctx, base * 1.25, 0.07, 0.28, 0.05, 'triangle');
     }
   } catch {
     // Ignore audio context restrictions.
   }
 }
 
+/* Obsidian starlight palette: warm pearl, champagne amber, celestial jade, nebula violet */
 const PALETTE = [
-  '#1f8a6e',
-  '#45be96',
-  '#eab04d',
-  '#f6d57f',
-  '#df7c5f',
-  '#17646a',
-  '#8cd4b5'
+  '#F4F1EA',
+  '#E5B472',
+  '#45D1BE',
+  '#8C9DFF',
+  '#F29879',
+  '#4ADE9F',
+  '#C8D4FF'
 ];
 
 function ensureCanvas() {
@@ -166,13 +167,13 @@ function spawnBurst(x, y, count, spreadDeg = 120, baseAngleDeg = -90, speedMin =
       y: y + (Math.random() - 0.5) * 14,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
-      size: (shape === 'star' ? 6.5 : shape === 'circle' ? 4.2 : 7.5) * scale * (0.75 + Math.random() * 0.55),
+      size: (shape === 'star' ? 6.2 : shape === 'circle' ? 4.0 : 7.2) * scale * (0.75 + Math.random() * 0.5),
       color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
       shape,
       rot: Math.random() * Math.PI * 2,
-      vRot: (Math.random() - 0.5) * 0.24,
+      vRot: (Math.random() - 0.5) * 0.22,
       tilt: Math.random() * Math.PI * 2,
-      vTilt: 0.12 + Math.random() * 0.16,
+      vTilt: 0.12 + Math.random() * 0.15,
       gravity: shape === 'ribbon' ? 0.2 : 0.24,
       drag: 0.983,
       life: 0,
@@ -269,16 +270,16 @@ function startParticles() {
 }
 
 function pickPraise(level, combo, mode) {
-  if (level === 'corrected') return '订正成功，印象加深 +1';
-  if (level === 'assisted') return '借助提示拿下';
-  if (combo >= 10 && combo % 5 === 0) return `${combo} 连击 · 势如破竹!`;
-  if (combo >= 5 && combo % 5 === 0) return `${combo} 连击 · 手感火热!`;
-  if (combo >= 3) return `${combo} 连对 · 稳稳拿下`;
+  if (level === 'corrected') return '订正完成 · 记忆加深';
+  if (level === 'assisted') return '借助提示完成';
+  if (combo >= 10 && combo % 5 === 0) return `${combo} 连击 · 状态极佳`;
+  if (combo >= 5 && combo % 5 === 0) return `${combo} 连击 · 节奏稳定`;
+  if (combo >= 3) return `${combo} 连对 · 稳步推进`;
   const pool = mode === 'recall'
-    ? ['词义通透', '精准领会', '记忆清晰']
+    ? ['词义精准', '语境领会', '记忆清晰']
     : mode === 'dictation'
-      ? ['听音辨词精准', '拼写丝滑', '一听就对']
-      : ['拼写无误', '牢记于心', '干净利落'];
+      ? ['听辨精准', '拼写流畅', '准确无误']
+      : ['拼写准确', '稳稳记住', '干脆利落'];
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
@@ -320,13 +321,13 @@ export function celebrateAnswer({ level = 'correct', combo = 1, mode = 'dictatio
 
   if (level === 'correct') {
     if (isMilestone) {
-      spawnBurst(cx, cy, 42, 145, -90, 5.5, 11.5, 1.12);
-      spawnBurst(rect.left + 26, cy + 20, 22, 70, -58, 6.2, 11.2, 1.02);
-      spawnBurst(rect.right - 26, cy + 20, 22, 70, -122, 6.2, 11.2, 1.02);
+      spawnBurst(cx, cy, 40, 145, -90, 5.5, 11.2, 1.08);
+      spawnBurst(rect.left + 26, cy + 20, 20, 70, -58, 6.0, 11.0, 1.0);
+      spawnBurst(rect.right - 26, cy + 20, 20, 70, -122, 6.0, 11.0, 1.0);
     } else if (combo >= 2) {
-      spawnBurst(cx, cy, 36, 130, -90, 5.0, 10.2, 1.0);
+      spawnBurst(cx, cy, 32, 130, -90, 5.0, 10.0, 0.98);
     } else {
-      spawnBurst(cx, cy, 24, 118, -90, 4.4, 9.0, 0.94);
+      spawnBurst(cx, cy, 22, 118, -90, 4.4, 8.8, 0.92);
     }
     startParticles();
     spawnFloatingTag(anchor, pickPraise(level, combo, mode), isMilestone ? 'milestone' : 'good');
@@ -360,11 +361,11 @@ export function celebrateCompletion({ accuracy = 100, total = 0, good = 0, ancho
   const cy = rect.top + rect.height * 0.52;
   const grand = accuracy >= 80;
 
-  spawnBurst(cx, cy, grand ? 52 : 28, 150, -90, 5.2, 11.8, grand ? 1.12 : 0.96);
+  spawnBurst(cx, cy, grand ? 48 : 26, 150, -90, 5.2, 11.4, grand ? 1.1 : 0.95);
   if (grand) {
     setTimeout(() => {
-      spawnBurst(rect.left + 32, cy + 16, 26, 75, -56, 6.5, 11.5, 1.05);
-      spawnBurst(rect.right - 32, cy + 16, 26, 75, -124, 6.5, 11.5, 1.05);
+      spawnBurst(rect.left + 32, cy + 16, 24, 75, -56, 6.4, 11.2, 1.02);
+      spawnBurst(rect.right - 32, cy + 16, 24, 75, -124, 6.4, 11.2, 1.02);
       startParticles();
     }, 170);
   }
