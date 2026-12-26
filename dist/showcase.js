@@ -1,4 +1,4 @@
-import {escapeHtml as e,icon} from './ui.js';
+import {escapeHtml as e,icon,patchHtml,glideTo} from './ui.js';
 
 let cleanupFns = [];
 let activeCanController = null;
@@ -244,12 +244,12 @@ function arrowButton(command,direction,label){
 
 export function wordCanShowcase({cans,active}, statusMarkup=''){
   const initialCan=cans[active]??cans[0];
-  return `<section class="wordcan-stage" data-wordcan-stage data-stage-view="lineup" data-can-active="${e(initialCan.key)}" aria-labelledby="wordcan-title">
+  return `<section class="wordcan-stage has-3d-canvas is-3d-pending" data-wordcan-stage data-stage-view="lineup" data-can-active="${e(initialCan.key)}" aria-labelledby="wordcan-title">
     ${cans.map(can=>`<div class="wordcan-light" data-can-theme="${can.key}" aria-hidden="true"></div>`).join('')}
     <p class="wordcan-watermark" data-can-watermark aria-hidden="true"></p>
     <div class="wordcan-canvas-wrap" data-can-canvas-wrap></div>
     <header class="wordcan-header">
-      <div class="wordcan-reading" data-can-theme="${e(initialCan.key)}">
+      <div class="wordcan-reading" data-view="lineup" data-can-theme="${e(initialCan.key)}">
         <div class="wordcan-reading-mode"><span data-reading-label>${e(initialCan.label)}</span><span lang="en" data-reading-mark>${e(initialCan.mark)}</span></div>
         <div class="wordcan-reading-title">
           <h1 id="wordcan-title" lang="en">${e(initialCan.entry.word)}</h1>
@@ -281,6 +281,7 @@ export function wordCanShowcase({cans,active}, statusMarkup=''){
       <div class="wordcan-picker" role="group" aria-label="选择功能词罐">
         ${arrowButton('step',-1,'上一只词罐')}
         <div class="wordcan-tags">
+          <span class="nav-glider" data-live aria-hidden="true"></span>
           ${cans.map((can,index)=>`<button type="button" class="wordcan-control wordcan-tag" data-can-command="select" data-can-theme="${can.key}" data-can-target="${index}" data-explorer-mode="${can.key}" aria-label="${e(can.label+' '+can.entry.word)}" aria-pressed="${index===active}"><span class="tag-full">${can.label}</span><span class="tag-short" aria-hidden="true">${shortCanLabels[can.key]??can.label}</span><strong lang="en" data-can-tag-word>${e(can.entry.word)}</strong></button>`).join('')}
         </div>
         ${arrowButton('step',1,'下一只词罐')}
@@ -308,6 +309,9 @@ export function wordCanShowcase({cans,active}, statusMarkup=''){
   </section>`;
 }
 
+const EASE='cubic-bezier(.22,1,.36,1)';
+let engineModule;
+
 export function mountWordCanShowcase(root,options={}){
   if(typeof window==='undefined'||!options.studio)return;
   const stage=root?.querySelector('[data-wordcan-stage]');
@@ -316,9 +320,10 @@ export function mountWordCanShowcase(root,options={}){
   const {cans,deck}=options.studio;
   const nodes=[...stage.querySelectorAll('[data-can-index]')];
   const tags=[...stage.querySelectorAll('.wordcan-tag')];
+  const tagPill=stage.querySelector('.wordcan-tags .nav-glider');
   const faceButtons=[...stage.querySelectorAll('.wordcan-turn')];
-  const focusElements=stage.querySelectorAll('[data-can-only-focus]');
-  const lineupControls=stage.querySelector('[data-can-only-lineup]');
+  const focusPanels=[...stage.querySelectorAll('[data-can-only-focus]')];
+  const lineupPanels=[...stage.querySelectorAll('[data-can-only-lineup]')];
   const lineupAction=stage.querySelector('[data-can-lineup-action]');
   const primary=stage.querySelector('[data-can-focus-action]');
   const scopeBtn=stage.querySelector('[data-can-scope-btn]');
@@ -326,38 +331,125 @@ export function mountWordCanShowcase(root,options={}){
   const canvasWrap=stage.querySelector('[data-can-canvas-wrap]');
   const announcement=stage.querySelector('[data-can-announcer]');
   const reading=stage.querySelector('.wordcan-reading');
+  const title=reading.querySelector('h1');
   const listen=reading.querySelector('.wordcan-listen');
   const gloss=reading.querySelector('#wordcan-gloss');
   const reveal=reading.querySelector('[data-reading-reveal]');
   const setText=(selector,text)=>{stage.querySelector(selector).textContent=text;};
+  const isCompact=()=>window.matchMedia('(max-width: 680px)').matches;
   const canStates=cans.map(()=>({audioState:'idle',diffShown:false,revealed:false}));
 
-  let active=options.studio.active;
-  let facet=options.studio.facet??0,facetTurn=facet,deckIndex=0,frame=0,speechCanIndex=-1;
-  let focused=Boolean(options.studio.focused),engine3d=null,destroyed=false;
-  let wrapFrame=0,drag=null,skipClick=false,lastWheelStep=0;
-  let pendingEnter=0;
+  let active=options.studio.active,focused=false;
+  let facet=0,facetTurn=0,deckIndex=0,frame=0,speechCanIndex=-1;
+  let engine3d=null,handle3d=null,destroyed=false,mounted=false;
+  let wrapFrame=0,drag=null,skipClick=false,pendingEnter=0;
+
+  /* ---- Entrances and exits ----
+     A panel that leaves is lifted out of the grid where it stands. The next view gets its final layout at once and the
+     old panel fades above it, so nothing jumps when it is finally hidden. Changing one's mind halfway plays the same
+     animation backwards from wherever it is.
+     Panels fade piece by piece, never as a whole: a glass button cannot blur the canvas while an ancestor is fading. */
+  const exits=new Map();
+  const isPiece=el=>el.matches('.wordcan-control,.wordcan-side-note,.wordcan-tags')||!el.querySelector('.wordcan-control');
+  const pieces=el=>isPiece(el)?[el]:[...el.children].flatMap(pieces);
+  function unpin(el){
+    el.removeAttribute('style');
+    el.inert=false;
+  }
+  function leavePanel(el,box){
+    if(el.hidden)return;
+    if(prefersReducedMotion()){el.hidden=true;return;}
+    const origin=stage.getBoundingClientRect();
+    Object.assign(el.style,{position:'absolute',gridArea:'auto',margin:0,left:`${box.left-origin.left}px`,top:`${box.top-origin.top}px`,
+      width:`${box.width}px`,height:`${box.height}px`});
+    el.inert=true;
+    const running=exits.get(el);
+    if(running){
+      running.forEach(motion=>{if(motion.playbackRate<0)motion.reverse();});
+      return;
+    }
+    // Only the end is given, so a panel that is still arriving leaves from where it is.
+    const exit=pieces(el).map(piece=>piece.animate([{opacity:0,transform:'translate3d(0,12px,0)'}],
+      {duration:240,easing:'cubic-bezier(.4,0,.6,1)',fill:'forwards'}));
+    exits.set(el,exit);
+    exit[0].onfinish=()=>{
+      exits.delete(el);
+      el.hidden=exit[0].playbackRate>0;
+      unpin(el);
+      exit.forEach(motion=>motion.cancel());
+    };
+  }
+  function enterPanel(el){
+    const running=exits.get(el);
+    unpin(el);
+    if(running){
+      running.forEach(motion=>{if(motion.playbackRate>0)motion.reverse();});
+      return;
+    }
+    if(!el.hidden)return;
+    el.hidden=false;
+    if(prefersReducedMotion())return;
+    pieces(el).forEach((piece,index)=>piece.animate([{opacity:0,transform:'translate3d(0,14px,0)'},{opacity:1,transform:'none'}],
+      {duration:520,delay:index*40,easing:EASE,fill:'backwards'}));
+  }
+  function swapView(){
+    const leaving=focused?lineupPanels:focusPanels;
+    const boxes=leaving.map(el=>el.getBoundingClientRect());
+    const before=canvasWrap.getBoundingClientRect();
+    stage.dataset.stageView=focused?'focus':'lineup';
+    (focused?focusPanels:lineupPanels).forEach(enterPanel);
+    leaving.forEach((el,index)=>leavePanel(el,boxes[index]));
+    // On phones the canvas changes height with the view. A can's size follows that height, so starting from the old
+    // height and easing into the new one hides the jump.
+    const after=canvasWrap.getBoundingClientRect();
+    const scale=before.height/after.height,shift=before.top+before.height/2-after.top-after.height/2;
+    if(!prefersReducedMotion()&&after.height&&(Math.abs(scale-1)>.01||Math.abs(shift)>1)){
+      canvasWrap.animate([{transform:`translate3d(0,${shift}px,0) scale(${scale})`},{transform:'none'}],{duration:460,easing:EASE});
+    }
+  }
+
+  /* The headline never blinks: a copy of the old one drifts out while the real node, which already holds the new text,
+     drifts in from the other side. Assistive technology only ever meets the real node. */
+  let echo=null,subject='';
+  function crossfadeReading(direction){
+    const opacity=getComputedStyle(reading).opacity; // a quick second switch carries on from what is visible now
+    echo?.remove();
+    const old=echo=reading.cloneNode(true);
+    old.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));
+    old.classList.add('is-echo');
+    old.setAttribute('aria-hidden','true');
+    old.inert=true;
+    Object.assign(old.style,{left:`${reading.offsetLeft}px`,top:`${reading.offsetTop}px`,width:`${reading.offsetWidth}px`});
+    reading.parentElement.append(old);
+    const haze=isCompact()?{}:{filter:'blur(9px)'},clear=isCompact()?{}:{filter:'blur(0)'};
+    old.animate([{opacity,transform:'none',...clear},{opacity:0,transform:`translate3d(${-16*direction}px,0,0)`,...haze}],
+      {duration:210,easing:'ease-in',fill:'forwards'}).onfinish=()=>old.remove();
+    reading.getAnimations().forEach(motion=>motion.cancel());
+    reading.animate([{opacity:0,transform:`translate3d(${18*direction}px,0,0)`,...haze},{opacity:1,transform:'none',...clear}],
+      {duration:400,delay:70,easing:EASE,fill:'backwards'});
+  }
+
+  // Text beside the focused can: new copy eases in, unchanged copy stays still.
+  function refresh(selector,text,eased){
+    const el=stage.querySelector(selector);
+    if(el.textContent===text)return;
+    el.textContent=text;
+    if(eased&&!prefersReducedMotion())el.animate([{opacity:0,transform:'translate3d(0,7px,0)'},{opacity:1,transform:'none'}],{duration:300,easing:EASE});
+  }
 
   function renderHud(){
-    if(!hudCard)return;
-    const activeCan=cans[active],st=canStates[active];
+    const st=canStates[active],markup=canDemo(cans[active],st);
     listen.dataset.audioState=st.audioState;
     hudCard.dataset.audioState=st.audioState;
-    const markup=canDemo(activeCan,st);
-    const fallback=engine3d?null:nodes[active].querySelector('[data-can-fallback-demo]');
-    for(const panel of [hudCard,fallback]){
-      if(!panel)continue;
-      const command=panel.contains(document.activeElement)?document.activeElement.dataset.canCommand:null;
-      panel.innerHTML=markup;
-      if(command)panel.querySelector(`[data-can-command="${command}"]`)?.focus({preventScroll:true});
-    }
+    patchHtml(hudCard,markup);
+    if(!engine3d)patchHtml(nodes[active].querySelector('[data-can-fallback-demo]'),markup);
   }
 
   function stopAudio(){
     if(speechCanIndex===-1)return;
     const prevIdx=speechCanIndex;
     canStates[prevIdx].audioState='idle';
-    if(nodes[prevIdx])delete nodes[prevIdx].dataset.audioState;
+    delete nodes[prevIdx].dataset.audioState;
     speechCanIndex=-1;
     engine3d?.updateCanData(prevIdx,cans[prevIdx],canStates[prevIdx]);
     if(prevIdx===active)renderHud();
@@ -378,18 +470,24 @@ export function mountWordCanShowcase(root,options={}){
     if(index===active)renderHud();
   }
 
-  function sync(){
+  function sync(direction=0){
     const can=cans[active],entry=can.entry;
-    stage.dataset.stageView=focused?'focus':'lineup';
+    const wasFocused=stage.dataset.stageView==='focus',stays=focused&&wasFocused;
+    const nextSubject=`${focused}|${can.key}|${entry.id}|${entry.word}`;
+    if(mounted&&subject!==nextSubject&&!prefersReducedMotion())crossfadeReading(direction);
+    subject=nextSubject;
+    if(focused!==wasFocused)swapView();
     stage.dataset.canActive=can.key;
     stage.style.setProperty('--facet',facet);
     stage.style.setProperty('--facet-turn',facetTurn);
+
     reading.dataset.canTheme=can.key;
-    setText('[data-reading-label]',can.label);
-    setText('[data-reading-mark]',can.mark);
-    setText('#wordcan-title',focused?'罐身预览':entry.word);
-    reading.querySelector('h1').lang=focused?'zh-CN':'en';
-    setText('[data-reading-phonetic]',entry.phonetic);
+    reading.dataset.view=focused?'focus':'lineup';
+    reading.querySelector('[data-reading-label]').textContent=can.label;
+    reading.querySelector('[data-reading-mark]').textContent=can.mark;
+    title.textContent=focused?'罐身预览':entry.word;
+    title.lang=focused?'zh-CN':'en';
+    reading.querySelector('[data-reading-phonetic]').textContent=entry.phonetic;
     listen.setAttribute('aria-label',`听 ${entry.word} 的发音`);
     gloss.textContent=entry.meaning;
     gloss.hidden=can.key==='recall'&&!canStates[active].revealed;
@@ -398,8 +496,6 @@ export function mountWordCanShowcase(root,options={}){
     reveal.setAttribute('aria-expanded',String(!gloss.hidden));
     setText('[data-can-guide]',focused?'横拖旋转罐身':lineupGuide);
     setText('[data-can-key-guide]',focused?'Esc 返回罐阵':'← → 选罐 · 回车进入');
-    lineupControls.hidden=focused;
-    focusElements.forEach(el=>{el.hidden=!focused;});
 
     nodes.forEach((node,index)=>{
       const slot=canSlot(index,active,cans.length);
@@ -431,24 +527,25 @@ export function mountWordCanShowcase(root,options={}){
       });
     }
     faceButtons.forEach((btn,index)=>btn.setAttribute('aria-pressed',String(index===facet)));
-    setText('[data-can-watermark]',entry.word.toUpperCase());
-    setText('[data-can-focus-label]',can.label);
-    setText('[data-can-focus-word]',entry.word);
-    setText('[data-can-focus-facts]',`${entry.phonetic} · #${entry.id} · 考频 ${entry.frequency} 次`);
-    setText('[data-can-focus-summary]',can.summary);
-    for(const button of [lineupAction,primary]){
-      button.dataset.value=can.key;
-      button.querySelector('span').textContent='进入'+can.label;
-    }
-    if(scopeBtn){
+    lineupAction.dataset.value=primary.dataset.value=can.key;
+    lineupAction.querySelector('span').textContent='进入'+can.label;
+    if(focused||!mounted){
+      // While these panels fade out they keep the words the reader was looking at.
+      setText('[data-can-watermark]',entry.word.toUpperCase());
+      refresh('[data-can-focus-label]',can.label,stays);
+      refresh('[data-can-focus-word]',entry.word,stays);
+      refresh('[data-can-focus-facts]',`${entry.phonetic} · #${entry.id} · 考频 ${entry.frequency} 次`,stays);
+      refresh('[data-can-focus-summary]',can.summary,stays);
+      refresh('[data-can-face-counter]',`0${facet+1} / 03`,stays);
+      refresh('[data-can-face-name]',faceNames[facet],stays);
+      refresh('[data-can-face-note]',faceNotes[facet],stays);
+      primary.querySelector('span').textContent='进入'+can.label;
       scopeBtn.hidden=!['dictation','meaning','recall'].includes(can.key);
       scopeBtn.dataset.value=can.key;
     }
     options.onSelectCan?.(can.key);
-    setText('[data-can-face-counter]',`0${facet+1} / 03`);
-    setText('[data-can-face-name]',faceNames[facet]);
-    setText('[data-can-face-note]',faceNotes[facet]);
     renderHud();
+    glideTo(tagPill,tags[active],{animate:mounted});
     engine3d?.setState({active,focused,facet});
   }
 
@@ -460,10 +557,11 @@ export function mountWordCanShowcase(root,options={}){
   function select(next){
     cancelPendingEnter();
     stopAudio();
+    const previous=active;
     active=wrapIndex(next,cans.length);
     facetTurn-=canSlot(facet,0,faceNames.length);
     facet=0;
-    sync();
+    sync(Math.sign(canSlot(active,previous,cans.length)));
     announcement.textContent=`已选${cans[active].label}，${cans[active].entry.word}`;
   }
 
@@ -502,7 +600,7 @@ export function mountWordCanShowcase(root,options={}){
     options.onSpeak?.(entry.word,entry.audio||null,status=>{
       if(speechCanIndex!==idx)return;
       canStates[idx].audioState=(status==='ended'||status==='error')?'idle':status;
-      if(node)node.dataset.audioState=canStates[idx].audioState;
+      node.dataset.audioState=canStates[idx].audioState;
       engine3d?.updateCanData(idx,cans[idx],canStates[idx]);
       if(idx===active)renderHud();
       if(status==='ended'||status==='error')speechCanIndex=-1;
@@ -515,7 +613,7 @@ export function mountWordCanShowcase(root,options={}){
     focused=next;
     resetParallax();
     showFace(0);
-    if(focused&&window.matchMedia('(max-width: 680px)').matches)stage.scrollIntoView({block:'start'});
+    if(focused&&isCompact())stage.scrollIntoView({block:'start'});
     const target=focused?faceButtons[0]:(stage.classList.contains('has-3d-canvas')?tags[active]:nodes[active].querySelector('.wordcan-hit'));
     target?.focus({preventScroll:true});
   }
@@ -573,15 +671,16 @@ export function mountWordCanShowcase(root,options={}){
       else cancelPendingEnter();
       return;
     }
-    if(ev.key==='Enter'&&!focused&&ev.target===tags[active]){
+    const outside=!stage.contains(ev.target);
+    if(ev.key==='Enter'&&!focused&&(outside||ev.target===tags[active])){
       ev.preventDefault();
-      if(!ev.repeat)pick(active,ev.target,null);
+      if(!ev.repeat)pick(active,tags[active],null);
       return;
     }
     if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
     ev.preventDefault();
     const direction=ev.key==='ArrowLeft'?-1:1;
-    if(ev.target.closest('[data-can-face-nav]')){
+    if(outside&&focused||ev.target.closest('[data-can-face-nav]')){
       showFace(facet+direction);
       faceButtons[facet].focus({preventScroll:true});
     }else{
@@ -591,6 +690,13 @@ export function mountWordCanShowcase(root,options={}){
     }
   }
 
+  // The hints on the stage promise these keys, so they also work while nothing has the focus: on arrival, or after
+  // the mouse has dragged a can.
+  function onIdleKey(ev){
+    const idle=ev.target===document.body||ev.target.id==='main-content';
+    if(idle&&!ev.defaultPrevented&&!stage.closest('[inert]')&&!document.querySelector('dialog[open],.wordcan-portal-veil'))onKey(ev);
+  }
+
   const scene=stage.querySelector('[data-can-scene]');
   function resetParallax(){
     cancelAnimationFrame(frame);
@@ -598,28 +704,46 @@ export function mountWordCanShowcase(root,options={}){
     stage.style.removeProperty('--can-parallax');
   }
   function onPointer(ev){
-    if(drag||focused||engine3d||ev.pointerType==='touch'||prefersReducedMotion()||window.matchMedia('(max-width: 680px)').matches)return;
+    if(drag||focused||engine3d||ev.pointerType==='touch'||prefersReducedMotion()||isCompact())return;
     const rect=scene.getBoundingClientRect();
     const shift=Math.max(-10,Math.min(10,((ev.clientX-rect.left)/rect.width-.5)*20));
     cancelAnimationFrame(frame);
     frame=requestAnimationFrame(()=>stage.style.setProperty('--can-parallax',shift+'px'));
   }
 
+  // ---- Moving the row ----
+  // One can of travel in pixels. The 3D stage reports its real spacing, so the row stays under the finger.
+  const stride=()=>engine3d?.stride()??Math.max(100,Math.min(205,stage.clientWidth*.21));
+  const reach=()=>engine3d?3:1;
+  const limit=(value,most)=>Math.max(-most,Math.min(most,value));
+  function followRow(offset){
+    if(engine3d)engine3d.setLineupOffset(offset);
+    else stage.style.setProperty('--lineup-drag',(-limit(offset,1)*stride())+'px');
+  }
+  function releaseRow(){
+    stage.style.removeProperty('--lineup-drag');
+    engine3d?.releaseLineup();
+  }
+
   // Let vertical touch movement scroll. Capture only after a horizontal gesture wins.
-  const gestures=new AbortController();
-  const gestureOptions={passive:true,signal:gestures.signal};
+  const listeners=new AbortController();
+  const {signal}=listeners;
   function startGesture(ev){
     if(!ev.isPrimary||ev.button!==0)return;
     cancelPendingEnter();
     skipClick=false;
     const surface=ev.target.closest('[data-can-canvas-wrap],[data-can-scene]');
     if(!surface||drag||(focused&&engine3d)||ev.target.closest('button:not(.wordcan-hit)'))return;
-    drag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,time:ev.timeStamp,
-      stride:Math.max(100,Math.min(205,stage.clientWidth*.21)),surface,locked:false};
+    drag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,at:ev.clientX,stamp:ev.timeStamp,speed:0,stride:stride(),surface,locked:false};
   }
   function moveGesture(ev){
     if(!drag||ev.pointerId!==drag.id)return;
-    const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y;
+    const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y,gap=ev.timeStamp-drag.stamp;
+    if(gap>0){
+      drag.speed+=((ev.clientX-drag.at)/gap-drag.speed)*Math.min(1,gap/36);
+      drag.at=ev.clientX;
+      drag.stamp=ev.timeStamp;
+    }
     if(!drag.locked){
       if(Math.max(Math.abs(dx),Math.abs(dy))<8)return;
       if(Math.abs(dx)<Math.abs(dy)*1.2){cancelGesture();return;}
@@ -629,129 +753,174 @@ export function mountWordCanShowcase(root,options={}){
       stage.toggleAttribute('data-dragging',true);
       resetParallax();
     }
-    const offset=Math.max(-1,Math.min(1,-dx/drag.stride));
-    if(focused)stage.style.setProperty('--facet-turn',facetTurn+offset);
-    else if(engine3d)engine3d.setLineupOffset(offset);
-    else stage.style.setProperty('--lineup-drag',(-offset*drag.stride)+'px');
+    if(focused)stage.style.setProperty('--facet-turn',facetTurn+limit(-dx/drag.stride,1));
+    else followRow(-dx/drag.stride);
   }
   function cancelGesture(){
     if(!drag)return;
     if(drag.surface.hasPointerCapture(drag.id))drag.surface.releasePointerCapture(drag.id);
     drag=null;
     stage.removeAttribute('data-dragging');
-    stage.style.removeProperty('--lineup-drag');
     stage.style.setProperty('--facet-turn',facetTurn);
-    engine3d?.setLineupOffset(0);
+    releaseRow();
   }
   function endGesture(ev){
     if(!drag||ev.pointerId!==drag.id)return;
-    const dx=ev.clientX-drag.x,elapsed=Math.max(1,ev.timeStamp-drag.time);
-    const commit=ev.type==='pointerup'&&drag.locked&&
-      (Math.abs(dx)>=drag.stride*.31||(Math.abs(dx)>18&&Math.abs(dx)/elapsed>.45));
+    // Where would the row coast to? A finger that rested before lifting adds no speed.
+    const coast=ev.timeStamp-drag.stamp<80?drag.speed*140:0;
+    const travel=-(ev.clientX-drag.x+coast)/drag.stride;
+    const steps=ev.type==='pointerup'&&drag.locked
+      ?limit(Math.round(travel)||(Math.abs(travel)>.3?Math.sign(travel):0),reach()):0;
     cancelGesture();
-    if(commit){
-      if(focused)showFace(facet-Math.sign(dx));
-      else select(active-Math.sign(dx));
-    }
+    if(!steps)return;
+    if(focused)showFace(facet+steps);
+    else select(active+steps);
   }
-  stage.addEventListener('pointerdown',startGesture,gestureOptions);
-  window.addEventListener('pointermove',moveGesture,gestureOptions);
-  window.addEventListener('pointerup',endGesture,gestureOptions);
-  window.addEventListener('pointercancel',endGesture,gestureOptions);
+
+  /* Trackpads send small deltas and then a long, fading momentum tail. The row follows the fingers, one swipe moves one
+     can, and the tail is ignored until the fingers push again: a pause, a new surge, a change of direction, or simply
+     not slowing down for a quarter of a second. */
+  const wheel={sum:0,locked:false,direction:0,floor:0,start:0,since:0,last:0,idle:0};
+  function restWheel(){
+    clearTimeout(wheel.idle);
+    wheel.sum=0;
+  }
+  function onWheel(ev){
+    if(focused||drag||ev.ctrlKey)return;
+    const dx=ev.deltaMode===1?ev.deltaX*32:ev.deltaX,size=Math.abs(dx);
+    if(size<=Math.abs(ev.deltaY)*1.35)return;
+    ev.preventDefault();
+    const now=ev.timeStamp,paused=now-wheel.last>140;
+    wheel.last=now;
+    if(wheel.locked){
+      const pushedAgain=paused||Math.sign(dx)!==wheel.direction||size>wheel.floor*1.8+6||(now-wheel.since>260&&size>wheel.start*.75);
+      wheel.floor=Math.min(wheel.floor,size);
+      if(!pushedAgain)return;
+      wheel.locked=false;
+    }
+    wheel.sum+=dx;
+    clearTimeout(wheel.idle);
+    const travel=wheel.sum/stride();
+    if(Math.abs(travel)<.34){
+      followRow(travel);
+      wheel.idle=setTimeout(()=>{restWheel();releaseRow();},110);
+      return;
+    }
+    restWheel();
+    Object.assign(wheel,{locked:true,direction:Math.sign(dx),floor:size,start:size,since:now});
+    releaseRow();
+    select(active+wheel.direction);
+  }
+
+  function reviewChanged(){
+    const index=cans.findIndex(can=>can.key==='review'),old=cans[index],next=options.readReview?.();
+    if(!old||!next||next.entry.id===old.entry.id&&next.entry.word===old.entry.word&&next.note===old.note)return;
+    updateEntry(index,next);
+    sync();
+  }
+  function soundChanged(ev){
+    const index=cans.findIndex(can=>can.key==='settings');
+    cans[index]={...cans[index],meta:{...cans[index].meta,soundOn:ev.detail}};
+    if(index===active)renderHud();
+  }
+
+  stage.addEventListener('pointerdown',startGesture,{passive:true,signal});
+  window.addEventListener('pointermove',moveGesture,{passive:true,signal});
+  window.addEventListener('pointerup',endGesture,{passive:true,signal});
+  window.addEventListener('pointercancel',endGesture,{passive:true,signal});
   window.addEventListener('blur',()=>{
     cancelPendingEnter();
     cancelGesture();
-  },{signal:gestures.signal});
+  },{signal});
   stage.addEventListener('click',ev=>{
     if(skipClick&&ev.detail>0&&ev.target.closest('[data-can-scene],[data-can-canvas-wrap]')){
       ev.preventDefault();
       ev.stopPropagation();
       skipClick=false;
     }
-  },{capture:true,signal:gestures.signal});
-
-  function reviewChanged(){
-    const index=cans.findIndex(can=>can.key==='review');
-    if(options.readReview&&index!==-1){
-      updateEntry(index,options.readReview());
-      sync();
-    }
-  }
-
-  function onWheel(ev){
-    if(focused||drag)return;
-    if(Math.abs(ev.deltaX)<=Math.abs(ev.deltaY)*1.35||Math.abs(ev.deltaX)<16)return;
-    ev.preventDefault();
-    const now=performance.now();
-    if(now-lastWheelStep<320)return;
-    lastWheelStep=now;
-    select(active+Math.sign(ev.deltaX));
-  }
-
-  stage.addEventListener('click',onClick);
-  stage.addEventListener('keydown',onKey);
-  stage.addEventListener('wheel',onWheel,{passive:false});
-  stage.addEventListener('wordcan:review-change',reviewChanged);
-  scene.addEventListener('pointermove',onPointer,{passive:true});
-  scene.addEventListener('pointerleave',resetParallax);
+  },{capture:true,signal});
+  stage.addEventListener('click',onClick,{signal});
+  stage.addEventListener('keydown',onKey,{signal});
+  document.addEventListener('keydown',onIdleKey,{signal});
+  stage.addEventListener('wheel',onWheel,{passive:false,signal});
+  stage.addEventListener('wordcan:review-change',reviewChanged,{signal});
+  stage.addEventListener('wordcan:sound-change',soundChanged,{signal});
+  scene.addEventListener('pointermove',onPointer,{passive:true,signal});
+  scene.addEventListener('pointerleave',resetParallax,{signal});
   sync();
+  mounted=true;
+  const tagSizes=typeof ResizeObserver==='undefined'?null:new ResizeObserver(()=>glideTo(tagPill,tags[active],{animate:false}));
+  tagSizes?.observe(tagPill.parentElement);
 
   activeCanController={
+    // Opens the can. Returns a function that locates its mouth on screen, or null when there is no 3D can to open.
     triggerPortal(themeKey){
       cancelPendingEnter();
+      cancelGesture();
       const idx=themeKey?cans.findIndex(c=>c.key===themeKey):-1;
       const chosen=idx!==-1?idx:active;
       if(chosen!==active)select(chosen);
       stage.classList.add('is-portal-charging');
-      engine3d?.enterPortal(chosen);
-      return true;
+      if(!engine3d)return null;
+      const engine=engine3d;
+      engine.enterPortal(chosen);
+      return ()=>engine.mouthPoint();
     }
   };
 
-  if(canvasWrap){
-    import('./wordcan-3d.js').then(({createWordCan3D})=>{
-      if(destroyed||!stage.isConnected)return;
-      const instance=createWordCan3D({
-        container:canvasWrap,
-        cans:[...cans],
-        initialActive:active,
-        onCanClick:(clicked,point)=>{
-          if(focused||skipClick)return;
-          pick(clicked,canvasWrap,point);
-        },
-        onFacetSettled:nextFacet=>{
-          showFace(nextFacet);
-        }
-      });
-      if(!instance)return;
-      if(destroyed){instance.destroy();return;}
-      engine3d=instance;
-      stage.classList.add('has-3d-canvas');
-      stage.querySelectorAll('[data-can-fallback-demo]').forEach(el=>{el.innerHTML='';});
-      canStates.forEach((st,idx)=>{
-        if(st.diffShown||st.revealed||st.audioState!=='idle')engine3d.updateCanData(idx,cans[idx],st);
-      });
-      engine3d.setState({active,focused,facet});
-    }).catch(()=>{});
+  /* The 3D stage. Until its first frame there is only light; CSS cans take over if WebGL is missing or very slow.
+     A parked engine is back within this very task, so returning to the home view shows no gap at all. */
+  const showCssCans=()=>stage.classList.remove('has-3d-canvas','is-3d-pending');
+  const patience=setTimeout(showCssCans,5000);
+  async function start3d(){
+    const {createWordCan3D,hasParkedEngine}=await (engineModule??=import('./wordcan-3d.js'));
+    // Building the engine keeps the main thread busy, so a running page transition goes first.
+    if(!hasParkedEngine())await options.settled;
+    if(destroyed)return false;
+    handle3d=createWordCan3D({
+      container:canvasWrap,
+      cans:[...cans],
+      initialActive:active,
+      curtain:options.curtain,
+      onCanClick:(clicked,point)=>{
+        if(focused||skipClick)return;
+        pick(clicked,canvasWrap,point);
+      },
+      onFacetSettled:showFace
+    });
+    return handle3d?.ready;
   }
+  start3d().catch(error=>{
+    engineModule=undefined;
+    console.warn('3D 展台不可用，已改用 CSS 词罐。',error);
+  }).then(shown=>{
+    clearTimeout(patience);
+    options.onStageReady?.();
+    if(destroyed)return;
+    if(!shown){showCssCans();return;}
+    engine3d=handle3d;
+    stage.classList.add('has-3d-canvas');
+    stage.classList.remove('is-3d-pending');
+    stage.querySelectorAll('[data-can-fallback-demo]').forEach(el=>el.replaceChildren());
+    // Catch up with whatever happened while the engine was getting ready.
+    cans.forEach((can,index)=>engine3d.updateCanData(index,can,canStates[index]));
+    engine3d.setState({active,focused,facet});
+  });
 
   return ()=>{
     destroyed=true;
     activeCanController=null;
-    gestures.abort();
+    clearTimeout(patience);
+    restWheel();
     cancelPendingEnter();
     cancelGesture();
+    listeners.abort();
+    tagSizes?.disconnect();
     cancelAnimationFrame(wrapFrame);
-    engine3d?.destroy();
-    engine3d=null;
-    stage.removeEventListener('click',onClick);
-    stage.removeEventListener('keydown',onKey);
-    stage.removeEventListener('wheel',onWheel);
-    stage.removeEventListener('wordcan:review-change',reviewChanged);
-    scene.removeEventListener('pointermove',onPointer);
-    scene.removeEventListener('pointerleave',resetParallax);
     resetParallax();
     stopAudio();
+    engine3d=null;
+    handle3d?.destroy();
   };
 }
 

@@ -1,11 +1,11 @@
 import {emptyState,parseRange,grade,createSession,answerSession,nextQuestion,dueIds,dailyReviewPlan,DEFAULT_REVIEW_LIMIT,effectiveDue,validateBackup,diffLetters,dayKey,MODES,switchQuestionMode} from './core.js';
-import {escapeHtml as e,icon,modeNames,outcomeNames,outcomeBadge,button} from './ui.js';
+import {escapeHtml as e,icon,modeNames,outcomeNames,outcomeBadge,button,patchDom,patchHtml,glideTo} from './ui.js';
 import {speak,stopSpeech,voices} from './speech.js';
 import {assessMeaning,recallAid,referenceMeaning} from './meaning.js';
 import {assessWithAI} from './ai-meaning.js';
 import {recallReference,memoryCard,meaningFeedback} from './recall-ui.js';
-import {getFxSettings,setFxSettings,celebrateAnswer,celebrateCompletion} from './celebrate.js';
-import {mountShowcase,wordCanShowcase,triggerActiveCanPortal} from './showcase.js';
+import {getFxSettings,setFxSettings,celebrateAnswer,celebrateCompletion,settleCelebration,rehearseCelebration} from './celebrate.js';
+import {mountShowcase,unmountShowcase,wordCanShowcase,triggerActiveCanPortal} from './showcase.js';
 
 const STORE='cet6-wordspace-v1';
 const app=document.querySelector('#app');
@@ -15,9 +15,9 @@ let manual=new Set(),search='',libraryFilter='all',page=0;
 let toastTimer,storageError='',unreadableBackup='',conflict=false,composing=false;
 let speechState='idle',speechError='';
 let aiStatus={configured:false},pendingCheck=null;
-let uiAnim='',feedbackAnim=false,comboAnim=false;
-let lastCanKey='',lastCanFocused=false,lastCanFacet=0,portalActive=false,committingPortal=false,portalTimers=[];
-let openingSplash;
+let uiAnim='',feedbackAnim=false,comboAnim=false,resultAnim='';
+let lastCanKey='',portalActive=false,committingPortal=false,portalTimers=[];
+let openingSplash,viewSwap=null,homeSerial=0,stageReady=Promise.resolve();
 const PORTAL_META={
   dictation:{mark:'LISTEN',title:'听音拼写',accent:'#E86D4E',bg:'#42160C',depth:'#0D0504'},
   meaning:{mark:'SPELL',title:'看义拼写',accent:'#746CFF',bg:'#231B66',depth:'#080716'},
@@ -46,7 +46,9 @@ function showOpeningSplash(){
   </div>`);
   const splash=app.lastElementChild;
   const started=performance.now();
-  let timer;
+  let timer,raiseCurtain;
+  // The cans wait for the curtain, otherwise their entrance would play unseen behind the splash.
+  const curtain=new Promise(resolve=>{raiseCurtain=resolve;});
   function dismiss(){
     clearTimeout(timer);
     document.removeEventListener('keydown',skipOnEscape);
@@ -54,6 +56,7 @@ function showOpeningSplash(){
     const shell=app.querySelector('.studio-shell');
     if(shell)shell.inert=false;
     openingSplash=undefined;
+    raiseCurtain();
   }
   function skipOnEscape(event){
     if(event.key!=='Escape')return;
@@ -63,10 +66,14 @@ function showOpeningSplash(){
   splash.addEventListener('click',dismiss,{once:true});
   document.addEventListener('keydown',skipOnEscape);
   return {
-    dismiss,
-    reveal(){
+    dismiss,curtain,
+    async reveal(stage){
+      // Hand over once the 3D stage has its first frame, but never hold a slow device for long.
+      await Promise.race([stage,new Promise(resolve=>setTimeout(resolve,1600))]);
+      if(!splash.isConnected)return;
       timer=setTimeout(()=>{
         splash.classList.add('is-leaving');
+        raiseCurtain();
         timer=setTimeout(dismiss,620);
       },Math.max(0,900-(performance.now()-started)));
     }
@@ -86,24 +93,31 @@ function runPortalTransition({themeKey='dictation',label='',triggerEl=null,point
   const meta=PORTAL_META[themeKey]??PORTAL_META.dictation;
   const title=label||meta.title;
   const rect=triggerEl?.getBoundingClientRect?.();
-  const px=point?point.x:rect?Math.round(rect.left+rect.width/2):Math.round(window.innerWidth/2);
-  const py=point?point.y:rect?Math.round(rect.top+rect.height/2):Math.round(window.innerHeight*0.48);
+  const origin=point??(rect?{x:rect.left+rect.width/2,y:rect.top+rect.height/2}:{x:window.innerWidth/2,y:window.innerHeight*0.48});
   document.body.dataset.portalTransition='active';
-  triggerActiveCanPortal(themeKey);
+  // The 3D can opens first; the glass then spreads from its mouth. Without a 3D can there is nothing to wait for.
+  const canMouth=triggerActiveCanPortal(themeKey);
+  const opening=canMouth?PORTAL_OPENING:0;
 
+  // Transparent at first, it only keeps a second click from landing on the stage.
   const veil=document.createElement('div');
   veil.className='wordcan-portal-veil';
   veil.dataset.portalTheme=themeKey;
   veil.setAttribute('aria-hidden','true');
-  veil.style.setProperty('--px',`${px}px`);
-  veil.style.setProperty('--py',`${py}px`);
-  veil.style.setProperty('--portal-accent',meta.accent);
-  veil.style.setProperty('--portal-bg',meta.bg);
-  veil.style.setProperty('--portal-depth',meta.depth);
-  veil.innerHTML=`<div class="portal-ring"></div><div class="portal-crest"><span lang="en">${meta.mark}</span><strong>${e(title)}</strong></div>`;
+  const tints={accent:meta.accent,glow:meta.accent+'80',ring:meta.accent+'d9',body:meta.bg+'e6',shade:meta.depth+'f2'};
+  for(const [part,color] of Object.entries(tints))veil.style.setProperty(`--portal-${part}`,color);
+  veil.innerHTML=`<i class="portal-haze"></i><i class="portal-lens"></i><i class="portal-bloom"></i><div class="portal-ring"></div><div class="portal-ring portal-ring--echo"></div><div class="portal-crest"><span lang="en">${meta.mark}</span><strong>${e(title)}</strong></div>`;
   document.body.append(veil);
-  void veil.offsetWidth;
-  veil.classList.add('is-expanding');
+
+  portalTimers.push(setTimeout(()=>{
+    const {x,y}=canMouth?.()??origin;
+    const reach=Math.hypot(Math.max(x,window.innerWidth-x),Math.max(y,window.innerHeight-y));
+    veil.style.setProperty('--px',`${Math.round(x)}px`);
+    veil.style.setProperty('--py',`${Math.round(y)}px`);
+    veil.style.setProperty('--portal-scale',(reach/240).toFixed(3)); // the CSS circles have a radius of 240px
+    void veil.offsetWidth;
+    veil.classList.add('is-expanding');
+  },opening));
 
   portalTimers.push(setTimeout(()=>{
     committingPortal=true;
@@ -112,13 +126,14 @@ function runPortalTransition({themeKey='dictation',label='',triggerEl=null,point
     main?.classList.add('is-portal-revealing');
     void veil.offsetWidth;
     veil.classList.add('is-exiting');
-  },510));
+  },opening+450));
 
   portalTimers.push(setTimeout(()=>{
     document.querySelector('#main-content')?.classList.remove('is-portal-revealing');
     clearPortalVeil();
-  },910));
+  },opening+900));
 }
+const PORTAL_OPENING=210;
 const PAGE_SIZE=30;
 const homophones=new Set(['scent','principal','principle','bare','bear','brake','break','serial','cereal','complement','compliment','stationary','stationery','council','counsel','cite','site','sight','sole','soul','flour','flower','weather','whether','waist','waste','male','mail','sale','sail','plain','plane','peace','piece','right','write','weight','wait','role','roll','steel','steal','coarse','course','heal','heel','sew','sow','fare','fair','vain','vein','cell','sell','counsellor','counselor','scene','seen','seize','seas','cease','deer','dear','alter','altar','mineral','miner','minor','profit','prophet','week','weak','meet','meat','whole','hole']);
 
@@ -171,7 +186,8 @@ function modal(title,body,actions=''){
   dialog.innerHTML=`<div class="modal-head"><h2>${title}</h2><button type="button" class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close')}</button></div>${body}${actions?`<div class="modal-actions">${actions}</div>`:''}`;
   document.body.append(dialog);dialog.showModal();
   dialog.addEventListener('click',ev=>{if(ev.target===dialog)dialog.close();});
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  // Closing is animated in CSS, so the node leaves the page a moment after it stops being open.
+  dialog.addEventListener('close',()=>setTimeout(()=>dialog.remove(),isReducedMotion()?0:220),{once:true});
 }
 function cancelAssessment(){pendingCheck?.controller.abort();pendingCheck=null;}
 function enterCanModule(key,target,point){
@@ -192,7 +208,46 @@ function enterCanModule(key,target,point){
   }
 }
 
-function navigate(next){if(!committingPortal)clearPortalVeil();lastCanFocused=false;lastCanFacet=0;cancelAssessment();stopSpeech();speechState='idle';speechError='';view=next;location.hash=next;render();document.querySelector('#main-content')?.focus({preventScroll:true});window.scrollTo({top:0,behavior:'instant'});}
+const TABS=['home','library','mistakes','settings'];
+function travel(from,to){
+  if(to==='home')return 'back';
+  const a=TABS.indexOf(from),b=TABS.indexOf(to);
+  return a>0&&b>0?(b>a?'next':'prev'):'forward';
+}
+/* Shows the view that is now current. Browsers with View Transitions cross-fade a snapshot of the
+   old page into the new one while the nav stays put; others get a short CSS entrance instead.
+   The browser calls show() asynchronously, so work that needs the new page belongs in `after`. */
+function showView(from,after){
+  const show=()=>{
+    render();
+    document.querySelector('#main-content')?.focus({preventScroll:true});
+    window.scrollTo({top:0,behavior:'instant'});
+  };
+  const plain=from===view||committingPortal||!!openingSplash||document.hidden||isReducedMotion();
+  if(plain||!document.startViewTransition){
+    show();
+    if(!plain)document.querySelector('#main-content')?.classList.add('is-view-entering');
+    after?.();
+    return;
+  }
+  const page=document.documentElement;
+  page.dataset.nav=travel(from,view);
+  const swap=viewSwap=document.startViewTransition(show);
+  swap.updateCallbackDone.then(()=>after?.());
+  swap.ready.catch(()=>{}); // rejects when a newer navigation overtakes this one
+  swap.finished.catch(()=>{}).then(()=>{if(viewSwap===swap){viewSwap=null;delete page.dataset.nav;}});
+}
+function leaveView(){
+  if(!committingPortal)clearPortalVeil();
+  settleCelebration();
+  cancelAssessment();stopSpeech();speechState='idle';speechError='';
+}
+function navigate(next,after){
+  const from=view;
+  leaveView();
+  view=next;location.hash=next;
+  showView(from,after);
+}
 function fxToggleButton(){
   const fx=getFxSettings();
   return `<button type="button" class="fx-toggle ${fx.sound?'':'muted-fx'}" data-action="toggle-sound" aria-label="${fx.sound?'关闭庆祝音效':'开启庆祝音效'}" title="${fx.sound?'关闭庆祝音效':'开启庆祝音效'}">${icon(fx.sound?'sound':'soundOff')}<span class="fx-label">${fx.sound?'音效开':'静音'}</span></button>`;
@@ -209,7 +264,7 @@ function render(){
   const activeNav=['practice','review','training','results'].includes(view)?'home':view;
   const navLinks=(mobile=false)=>nav.map(([id,ic,label])=>{
     const active=id===activeNav;
-    return `<a href="#${id}" class="${mobile?'':'floating-link'} ${active?'active':''}" ${active?'aria-current="page"':''}>${icon(ic)}<span>${label}</span>${!mobile&&id==='mistakes'&&wrong?`<span class="count">${wrong}</span>`:''}</a>`;
+    return `<a href="#${id}" class="${mobile?'dock-link':'floating-link'} ${active?'active':''}" ${active?'aria-current="page"':''}>${icon(ic)}<span>${label}</span>${!mobile&&id==='mistakes'&&wrong?`<span class="count">${wrong}</span>`:''}</a>`;
   }).join('');
   const notice=storageError?`<div class="error-box">${e(storageError)}</div>`:'';
   const badBackup=unreadableBackup?'<div class="error-box">已有记录无法读取，为避免覆盖，当前练习不会保存。请在设置下载原始记录后处理。</div>':'';
@@ -217,21 +272,30 @@ function render(){
   const studio=view==='home'?wordCanData():null;
   const content=view==='home'?homeView(studio):view==='practice'?practiceView():view==='review'?reviewView():view==='library'?libraryView():view==='mistakes'?mistakesView():view==='settings'?settingsView():view==='training'?trainingView():resultsView();
   if(view!=='home')openingSplash?.dismiss();
+  // The home stage owns its DOM (canvas, gestures), so every visit gets a fresh one instead of a patched one.
+  const mainKey=view==='home'?`home-${++homeSerial}`:view;
+  const pill='<span class="nav-glider" data-live aria-hidden="true"></span>';
   const shell=`<div class="studio-shell" data-view="${view}" ${openingSplash?'inert':''}>
     <a class="skip-link" href="#main-content" data-action="skip-content">跳到主要内容</a>
     <header class="floating-nav-wrap"><div class="floating-nav">
       <a href="#home" class="floating-brand"><span class="floating-brand-mark">${icon('book')}</span><span class="floating-brand-name">词间</span></a>
-      <nav class="floating-links" aria-label="主要导航">${navLinks()}</nav>
+      <nav class="floating-links" data-nav-rail aria-label="主要导航">${pill}${navLinks()}</nav>
       <div class="floating-actions"><span class="floating-meta-pill">CET-6</span>${fxToggleButton()}</div>
     </div></header>
-    <main class="studio-main" id="main-content" tabindex="-1" data-view="${view}">${notice}${badBackup}${updatedElsewhere}${content}</main>
-    <nav class="mobile-dock" aria-label="主要导航">${navLinks(true)}</nav>
+    <main class="studio-main" id="main-content" data-key="${mainKey}" tabindex="-1" data-view="${view}">${notice}${badBackup}${updatedElsewhere}${content}</main>
+    <nav class="mobile-dock" data-nav-rail aria-label="主要导航">${pill}${navLinks(true)}</nav>
   </div>`;
-  if(openingSplash){
-    app.querySelector('.studio-shell, .boot').outerHTML=shell;
-  }else{
-    app.innerHTML=shell;
+  const template=document.createElement('template');
+  template.innerHTML=shell;
+  const current=app.querySelector('.studio-shell'),fresh=template.content.firstElementChild;
+  if(current)patchDom(current,fresh);
+  else{
+    const boot=app.querySelector('.boot');
+    if(boot)boot.replaceWith(fresh);else app.append(fresh);
+    app.querySelectorAll('[data-nav-rail]').forEach(rail=>navResize?.observe(rail));
   }
+  document.documentElement.dataset.view=view;
+  placeNavPill();
   document.title=`${view==='training'?'专注练习':view==='results'?'本轮结果':view==='practice'?'练习范围':view==='review'?'每日复习':nav.find(x=>x[0]===activeNav)?.[2]} · 词间`;
   if(view==='training'&&pendingCheck){
     const card=document.querySelector('.question-card');card.setAttribute('aria-busy','true');
@@ -239,17 +303,87 @@ function render(){
     card.insertAdjacentHTML('beforeend','<p class="ai-pending" role="status">DeepSeek 正在复核词义，请稍候…</p>');
   }
   if(view==='training'&&!pendingCheck)requestAnimationFrame(()=>{document.querySelector('#answer, #correction-answer, .feedback h3[tabindex]')?.focus({preventScroll:true});});
-  mountShowcase({
-    root:app,studio,readReview:()=>wordCanReview(dailyReviewPlan(state)),onStopSpeech:stopSpeech,
-    onSelectCan:key=>{lastCanKey=key;},onEnter:enterCanModule,
-    onSpeak:(word,audio,onStatus)=>{
-      speak(word,state.settings,status=>{
-        onStatus?.(status);
-        if(status==='error')toast('发音暂时不可用，请重试。');
-      },audio);
-    }
-  });
-  uiAnim='';feedbackAnim=false;comboAnim=false;
+  if(view==='training')rehearse();
+  if(view==='results'&&resultAnim)countUp(document.querySelector('.result-emblem-center strong'));
+  let stageDone;
+  if(studio)stageReady=new Promise(resolve=>{stageDone=resolve;});
+  if(view==='training'){
+    unmountShowcase();
+  }else{
+    mountShowcase({
+      root:app,studio,readReview:()=>wordCanReview(dailyReviewPlan(state)),onStopSpeech:stopSpeech,
+      curtain:openingSplash?.curtain,settled:viewSwap?.finished.catch(()=>{}),onStageReady:stageDone,
+      onSelectCan:key=>{lastCanKey=key;},onEnter:enterCanModule,
+      onSpeak:(word,audio,onStatus)=>{
+        speak(word,state.settings,status=>{
+          onStatus?.(status);
+          if(status==='error')toast('发音暂时不可用，请重试。');
+        },audio);
+      }
+    });
+  }
+  uiAnim='';feedbackAnim=false;comboAnim=false;resultAnim='';
+}
+
+/* The first time Chrome meets a new kind of paint it builds a GPU program and shows no frame until that is done, up to
+   0.1 s each time. The answer effects would all meet theirs at the very moment they celebrate. So while the learner
+   reads the first question, each of them performs once, too faint to see. */
+let rehearsed=false;
+async function rehearse(){
+  if(rehearsed||isReducedMotion())return;
+  rehearsed=true;
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  await pause(900); // the entrance of the page goes first
+  rehearseCelebration();
+  if(window.innerWidth<=680)return;
+  const hall=document.createElement('div');
+  hall.className='rehearsal';
+  hall.inert=true;
+  hall.setAttribute('aria-hidden','true');
+  document.body.append(hall);
+  // Chrome paints a gradient directly on whole pixels and by way of an image otherwise; the text decides which one it is
+  const goldTags=[160,160.4].map(width=>`<div class="celebrate-float milestone" style="left:200px;top:90px;width:${width}px">5 连击</div>`).join('');
+  for(const act of [
+    `<section class="card question-card is-correct card-celebrate">${AURORA}<div class="feedback correct pop-in"><div class="feedback-head"><div class="feedback-title-wrap">${SEAL}<h3>独立答对</h3></div><span class="button ghost feedback-listen">${icon('sound')} 重听</span></div><div class="graded-entry"><strong class="correct-word" lang="en">word</strong></div></div></section>`,
+    `<section class="card question-card is-correct is-milestone card-celebrate">${AURORA}<span class="combo-pill hot pop">${icon('sparkles')} 5 连对</span></section>${goldTags}`,
+    `<div class="result-header result-hero-card is-revealing" style="--ring:${RING.toFixed(1)}">${resultEmblem(80)}<div class="result-badges"><span class="achievement-pill">${icon('trophy')} 全对达成</span><span class="achievement-pill teal">${icon('sparkles')} 正确率</span></div></div>`
+  ]){
+    hall.innerHTML=act;
+    await pause(240);
+  }
+  hall.remove();
+}
+
+function placeNavPill(animate=true){
+  // Only the two nav rails: the can tags on the home stage place their own pill.
+  app.querySelectorAll('[data-nav-rail] .nav-glider').forEach(pill=>glideTo(pill,pill.parentElement.querySelector('.active'),{animate}));
+}
+const navResize=typeof ResizeObserver==='undefined'?null:new ResizeObserver(()=>placeNavPill(false));
+
+// The number climbs with the ring. The markup already holds the final value, so stopping early is still correct.
+function countUp(node){
+  const end=parseInt(node.textContent,10),started=performance.now();
+  if(!end||isReducedMotion())return;
+  const step=now=>{
+    if(!node.isConnected)return;
+    const p=Math.min(1,Math.max(0,(now-started)/1000));
+    node.textContent=`${Math.round(end*(1-(1-p)**3))}%`;
+    if(p<1)requestAnimationFrame(step);
+  };
+  node.textContent='0%';
+  requestAnimationFrame(step);
+}
+
+// Muting changes one icon and one checkbox; it must not rebuild the page or the 3D stage.
+function syncSoundSetting(){
+  const toggle=app.querySelector('.fx-toggle'),box=app.querySelector('#fx-sound'),sound=getFxSettings().sound;
+  if(toggle){
+    const next=document.createElement('template');
+    next.innerHTML=fxToggleButton();
+    patchDom(toggle,next.content.firstElementChild);
+  }
+  if(box)box.checked=sound;
+  app.querySelector('[data-wordcan-stage]')?.dispatchEvent(new CustomEvent('wordcan:sound-change',{detail:sound}));
 }
 
 function wordCanEntry(id){
@@ -305,9 +439,7 @@ function wordCanData(){
     }
   ];
   const targetKey=lastCanKey||state.settings.mode;
-  const focused=lastCanFocused,facet=lastCanFacet;
-  lastCanFocused=false;lastCanFacet=0;
-  return {cans,deck,plan,active:Math.max(0,cans.findIndex(can=>can.key===targetKey)),focused,facet};
+  return {cans,deck,plan,active:Math.max(0,cans.findIndex(can=>can.key===targetKey))};
 }
 
 function moduleHeading(title){
@@ -404,7 +536,7 @@ function practiceView(){
       <div class="option-grid"><label>每组词数<select data-setting="groupSize" aria-label="每组词数">${[10,20,30,50,100,1000].map(n=>`<option value="${n}" ${s.groupSize===n?'selected':''}>${n===1000?'范围内全部':n+' 个单词'}</option>`).join('')}</select></label><label>练习顺序<select data-setting="order" aria-label="练习顺序"><option value="sequential" ${s.order==='sequential'?'selected':''}>原表顺序</option><option value="random" ${s.order==='random'?'selected':''}>随机顺序</option></select></label><label>范围内筛选<select data-setting="filter" aria-label="范围内筛选">${[['all','全部单词'],['new','尚未练习'],['wrong','历史错词'],['due','现在待复习']].map(([v,t])=>`<option value="${v}" ${s.filter===v?'selected':''}>${t}</option>`).join('')}</select></label></div>
       <div class="flex between wrap"><label class="small flex"><input type="checkbox" class="check" id="exam-mode" ${s.feedback==='exam'?'checked':''}>测验模式：整组结束后反馈</label><span class="small muted">${s.mode==='recall'?'中文输入 · 接受常见近义表达':'默认逐题纠错'}</span></div>
       <div class="start-line">${button(`开始练习`,'start','primary full',error||!ids.length?'disabled':'')}<span class="small" id="batch-count">本组 ${n} 词</span></div>
-    </section><aside class="home-aside"><div class="stack"><section class="card daily-card ${goalReached?'goal-reached':''}"><div class="card-heading"><h2 class="daily-title">今日总练习量</h2>${icon(goalReached?'sparkles':'chart')}</div><div class="daily-card-body"><div class="daily-progress"><strong>${todayCount}</strong><span>/ ${s.dailyGoal} 词</span></div><div class="goal-ring" aria-hidden="true"><svg viewBox="0 0 64 64"><circle class="goal-ring-bg" cx="32" cy="32" r="26"/><circle class="goal-ring-fg" cx="32" cy="32" r="26" stroke-dasharray="${ringCirc.toFixed(1)}" stroke-dashoffset="${ringOffset.toFixed(1)}"/></svg><span class="goal-ring-pct">${pct}%</span></div></div><div class="track" role="progressbar" aria-label="今日练习进度" aria-valuenow="${Math.min(todayCount,s.dailyGoal)}" aria-valuemin="0" aria-valuemax="${s.dailyGoal}"><span style="width:${pct}%"></span></div><p class="small">自选练习和复习合计，同一词只计一次。</p>${goalReached?`<span class="goal-badge">${icon('sparkles')} 今日目标已达成</span>`:''}</section>
+    </section><aside class="home-aside"><div class="stack"><section class="card daily-card ${goalReached?'goal-reached':''}"><div class="card-heading"><h2 class="daily-title">今日总练习量</h2>${icon(goalReached?'sparkles':'chart')}</div><div class="daily-card-body"><div class="daily-progress"><strong>${todayCount}</strong><span>/ ${s.dailyGoal} 词</span></div><div class="goal-ring" aria-hidden="true"><svg viewBox="0 0 64 64"><circle class="goal-ring-bg" cx="32" cy="32" r="26"/><circle class="goal-ring-fg" cx="32" cy="32" r="26" stroke-dasharray="${ringCirc.toFixed(1)}" stroke-dashoffset="${ringOffset.toFixed(1)}"/></svg><span class="goal-ring-pct">${pct}%</span></div></div><div class="track" role="progressbar" aria-label="今日练习进度" aria-valuenow="${Math.min(todayCount,s.dailyGoal)}" aria-valuemin="0" aria-valuemax="${s.dailyGoal}"><span style="--p:${pct/100}"></span></div><p class="small">自选练习和复习合计，同一词只计一次。</p>${goalReached?`<span class="goal-badge">${icon('sparkles')} 今日目标已达成</span>`:''}</section>
       <section class="card"><div class="card-heading"><h2>我的词表</h2>${icon('book')}</div><p>六级 1000 高频词</p><p class="field-help">收录 ${words.length} 个词条，沿用原表编号。</p>${button('浏览词库','library','soft')}</section></div></aside></div>
     </section>`;
 }
@@ -421,6 +553,10 @@ function mistakesView(){
 }
 
 function currentMode(){return state.active?.queue[state.active.cursor]?.mode??state.active?.config.mode;}
+// The voice orb: refraction rings plus 24 bars around the rim, each with its own height and tempo.
+const SOUND_ORB=`<span class="orb-rings" aria-hidden="true"><i></i><i></i><i></i></span><span class="orb-spectrum" aria-hidden="true">${Array.from({length:24},(_,i)=>`<i style="--i:${i};--peak:${(.42+.58*Math.abs(Math.sin(i*2.4))).toFixed(2)};--beat:${(.5+.36*Math.abs(Math.sin(i*1.7+1))).toFixed(2)}s"></i>`).join('')}</span>`;
+const AURORA='<span class="card-aurora" aria-hidden="true"><i></i></span>';
+const SEAL='<span class="check-seal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="seal-path" d="m5 12.5 4.2 4.3L19 7"/></svg></span>';
 function trainingView(){
   const s=state.active,q=s.queue[s.cursor],w=wordAt(q.id),c=s.current,mode=currentMode(),exam=s.config.feedback==='exam';
   const hasFeedback=!!c.feedback,recall=mode==='recall',aid=recallAid(w);
@@ -431,13 +567,14 @@ function trainingView(){
     if(c.feedback.outcome==='correct'||c.corrected)cardTone='is-correct';
     else if(c.feedback.outcome==='assisted')cardTone='is-assisted';
     else if(['wrong','forgot','uncertain'].includes(c.feedback.outcome))cardTone='is-wrong';
+    if(c.feedback.outcome==='correct'&&combo.current>=5&&combo.current%5===0)cardTone+=' is-milestone';
   }
   let body='';
   if(c.correcting&&!c.corrected){
     body=`<div class="question-title">${recall?'把这个词的意思，再想一次。':'把正确拼写，再想一次。'}</div><p class="muted small">答案已隐藏。订正不计独立答对，后面还会再次复测。</p><div class="${recall?'question-word':'question-hint'}">${e(recall?w.word:w.meaning)}</div><form id="correction-form" class="answer-form"><input id="correction-answer" class="input answer-input ${recall?'meaning-input':''}" aria-label="${recall?'订正中文释义':'订正拼写'}" value="${e(c.correctionInput)}" placeholder="${recall?'用自己的话重写中文释义':'重新输入单词'}" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200"><div class="answer-actions">${button('再看一次答案','show-correction','ghost')}<button class="button primary" type="submit">检查订正</button></div></form>`;
   }else if(!hasFeedback){
     if(mode==='dictation'){
-      body=`<button type="button" class="sound-button ${speechState==='playing'?'playing':!c.audioPlayed?'sound-button--ready':''}" data-action="play" aria-label="播放当前单词发音">${icon('sound')}</button><h2>听一听，这是什么单词？</h2><p class="field-help" id="speech-label">${speechLabelHtml}</p>${homophones.has(w.word.toLowerCase())?`<p class="question-hint">消歧释义：${e(w.meaning)}</p><p class="field-help">此词可能有同音词，释义属于题目信息。</p>`:''}${c.hinted?`<p class="question-hint">${e(w.meaning)}</p>`:''}`;
+      body=`<button type="button" class="sound-button ${speechState==='playing'?'playing':!c.audioPlayed?'sound-button--ready':''}" data-action="play" aria-label="播放当前单词发音">${SOUND_ORB}${icon('sound')}</button><h2>听一听，这是什么单词？</h2><p class="field-help" id="speech-label">${speechLabelHtml}</p>${homophones.has(w.word.toLowerCase())?`<p class="question-hint">消歧释义：${e(w.meaning)}</p><p class="field-help">此词可能有同音词，释义属于题目信息。</p>`:''}${c.hinted?`<p class="question-hint">${e(w.meaning)}</p>`:''}`;
     }else if(mode==='meaning'){
       body=`<div class="question-title">${e(w.meaning)}</div><p class="muted small">根据原表释义，回忆对应单词</p><p class="field-help">多义或歧义时可查看提示；会单独记录提示使用。</p>`;
     }else{
@@ -455,7 +592,7 @@ function trainingView(){
       const isGood=f.outcome==='correct'||c.corrected;
       const isAssisted=!c.corrected&&f.outcome==='assisted';
       const title=c.corrected?'订正完成':recall&&f.meaningCheck?(f.outcome==='correct'?'词义正确':f.outcome==='assisted'?'提示后完成':f.meaningCheck.status==='partial'?'部分意思接近，还需巩固':'这个表达还需核对'):outcomeNames[f.outcome];
-      const seal=isGood||isAssisted?`<span class="check-seal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="seal-path" d="m5 12.5 4.2 4.3L19 7"/></svg></span>`:'';
+      const seal=isGood||isAssisted?SEAL:'';
       const needsCorrection=need&&!c.corrected;
       const nextLabel=s.cursor===s.queue.length-1?'查看本轮结果':needsCorrection?'稍后再练':'下一词 '+icon('arrow');
       const spellingDiff=!recall&&f.outcome==='wrong'?`
@@ -481,9 +618,13 @@ function trainingView(){
     }
   }
   const doneCount=s.cursor+(hasFeedback?1:0);
-  return `<div class="training-wrap"><div class="training-top"><div><h1>${modeNames[mode]}</h1></div><div class="training-controls">${!exam&&combo.current>=2?`<span class="combo-pill ${combo.current>=5?'hot':''} ${comboAnim?'pop':''}">${icon(combo.current>=5?'sparkles':'flame')} ${combo.current} 连对</span>`:''}${button(icon('pause')+' 暂停并保存','pause','ghost')}</div></div><div class="flex between small muted"><span>${s.config.label?e(s.config.label):`本组 ${s.ids.length} 个词`} · ${exam?'测验模式':'逐题练习'}</span><span>第 ${s.cursor+1} / ${s.queue.length} 题${s.config.dailyReview&&s.queue.length>s.ids.length?`（含 ${s.queue.length-s.ids.length} 次复测）`: ''}</span></div><div class="training-progress" role="progressbar" aria-label="本轮答题进度" aria-valuemin="0" aria-valuemax="${s.queue.length}" aria-valuenow="${doneCount}"><span style="width:${doneCount/s.queue.length*100}%"></span></div><section class="card question-card ${cardTone} ${uiAnim}"><div class="question-meta"><span>原表 #${w.id}</span><span>${q.phase==='retest'?'间隔复测':'首次作答'}${c.hinted?' · 已提示':''}</span></div>${body}</section><div class="training-footer"><span class="training-keys"><kbd>Enter</kbd> 提交 / 下一词 · <kbd>Alt</kbd> + <kbd>P</kbd> 重播</span>退出或刷新后，可以从当前题继续。</div></div>`;
+  return `<div class="training-wrap"><div class="training-top"><div><h1>${modeNames[mode]}</h1></div><div class="training-controls">${!exam&&combo.current>=2?`<span class="combo-pill ${combo.current>=5?'hot':''} ${comboAnim?'pop':''}">${icon(combo.current>=5?'sparkles':'flame')} ${combo.current} 连对</span>`:''}${button(icon('pause')+' 暂停并保存','pause','ghost')}</div></div><div class="flex between small muted"><span>${s.config.label?e(s.config.label):`本组 ${s.ids.length} 个词`} · ${exam?'测验模式':'逐题练习'}</span><span>第 ${s.cursor+1} / ${s.queue.length} 题${s.config.dailyReview&&s.queue.length>s.ids.length?`（含 ${s.queue.length-s.ids.length} 次复测）`: ''}</span></div><div class="training-progress" role="progressbar" aria-label="本轮答题进度" aria-valuemin="0" aria-valuemax="${s.queue.length}" aria-valuenow="${doneCount}"><span style="--p:${(doneCount/s.queue.length).toFixed(4)}"></span></div><section class="card question-card ${cardTone} ${uiAnim}" data-key="${s.id}-${s.cursor}">${AURORA}<div class="question-meta"><span>原表 #${w.id}</span><span>${q.phase==='retest'?'间隔复测':'首次作答'}${c.hinted?' · 已提示':''}</span></div>${body}</section><div class="training-footer"><span class="training-keys"><kbd>Enter</kbd> 提交 / 下一词 · <kbd>Alt</kbd> + <kbd>P</kbd> 重播</span>退出或刷新后，可以从当前题继续。</div></div>`;
 }
 
+const RING=2*Math.PI*42;
+function resultEmblem(accuracy){
+  return `<div class="result-emblem" aria-label="独立正确率 ${accuracy}%"><span class="result-halo" aria-hidden="true"></span><svg class="result-ring-svg" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="result-ring-ink" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4ADE9F"/><stop offset=".55" stop-color="#45D1BE"/><stop offset="1" stop-color="#F6DDB0"/></linearGradient></defs><circle class="result-ring-bg" cx="50" cy="50" r="42"/><circle class="result-ring-fg" cx="50" cy="50" r="42" stroke-dasharray="${RING.toFixed(1)}" stroke-dashoffset="${(RING*(1-accuracy/100)).toFixed(1)}"/></svg><div class="result-emblem-center"><strong>${accuracy}%</strong><span>独立正确</span></div></div>`;
+}
 function resultsView(){
   const s=state.active,first=s.answers.filter(a=>a.phase==='initial'),retests=s.answers.filter(a=>a.phase==='retest');
   const good=first.filter(a=>a.outcome==='correct').length,help=first.filter(a=>a.outcome==='assisted').length,bad=first.filter(a=>['wrong','forgot','uncertain'].includes(a.outcome)).length,skip=first.filter(a=>a.outcome==='skipped').length;
@@ -491,10 +632,8 @@ function resultsView(){
   const mistakeIds=[...new Set(first.filter(a=>!['correct','remembered'].includes(a.outcome)).map(a=>a.id))];
   const accuracy=first.length?Math.round(good/first.length*100):0;
   const combo=sessionCombo(s);
-  const ringCirc=2*Math.PI*42;
-  const ringOffset=ringCirc*(1-accuracy/100);
   const headline=accuracy===100&&first.length>=3?'全对通关，漂亮！':accuracy>=80?'这一组，发挥很稳。':accuracy>=50?'这一组，练完了。':'本轮已完成，继续巩固。';
-  return `<div class="training-wrap"><div class="result-header result-hero-card"><div class="result-emblem" aria-label="独立正确率 ${accuracy}%"><svg class="result-ring-svg" viewBox="0 0 100 100" aria-hidden="true"><circle class="result-ring-bg" cx="50" cy="50" r="42"/><circle class="result-ring-fg" cx="50" cy="50" r="42" stroke-dasharray="${ringCirc.toFixed(1)}" stroke-dashoffset="${ringOffset.toFixed(1)}"/></svg><div class="result-emblem-center"><strong>${accuracy}%</strong><span>独立正确</span></div></div><h1>${headline}</h1><p class="muted small">完成 ${first.length} 个词${retests.length?`，另做了 ${retests.length} 次间隔复测`:''}。${s.config.dailyReview&&dailyReviewPlan(state).backlog?'其余到期词会在以后的复习中优先安排。':''}</p>${(accuracy>=80||combo.best>=3)?`<div class="result-badges">${accuracy===100&&first.length>=2?`<span class="achievement-pill">${icon('trophy')} 全对达成</span>`:accuracy>=80?`<span class="achievement-pill teal">${icon('sparkles')} 正确率 ${accuracy}%</span>`:''}${combo.best>=3?`<span class="achievement-pill">${icon('flame')} 最高连对 ${combo.best} 词</span>`:''}</div>`:''}</div><div class="card"><div class="result-metrics"><div><strong class="blue">${good}</strong><span>首次独立答对</span></div><div><strong>${help}</strong><span>提示后完成</span></div><div><strong style="color:var(--red)">${bad}</strong><span>答错 / 待巩固</span></div><div><strong>${skip}</strong><span>跳过</span></div></div>${recall?`<div class="note-box">旧版词义回忆 ${recall} 词，其中自评记得 ${first.filter(a=>a.outcome==='remembered').length} 词；自评不计入独立拼写正确率。</div>`:''}<div class="flex wrap" style="margin-bottom:24px">${mistakeIds.length?button('只练本轮待巩固词 ('+mistakeIds.length+')','review-session','primary'):''}${button('返回今日学习','home','ghost')}</div><div class="card-heading"><h2>逐词回顾</h2><span class="small muted">统计以首次作答为准</span></div>${first.map(a=>{const w=wordAt(a.id);const again=retests.filter(r=>r.id===a.id);return `<div class="result-row"><div><strong>${e(w.word)}</strong> <span class="small muted">#${w.id}</span>${a.mode==='recall'?recallReference(w):`<p>${e(w.meaning)}</p>`}</div><div class="result-input"><p>${modeNames[a.mode]}${a.answer?` · 你的输入：${e(a.answer)}`:''}</p>${again.length?`<p>复测：${outcomeNames[again.at(-1).outcome]}</p>`:''}<p>${dueText(w.id)}</p></div>${outcomeBadge(a.outcome,a.mode)}${a.mode==='recall'&&!['correct','remembered'].includes(a.outcome)?`<details class="recall-result"><summary>查看释义与记忆方法</summary>${meaningFeedback(w,a)}${memoryCard(w)}</details>`:''}</div>`;}).join('')}</div></div>`;
+  return `<div class="training-wrap"><div class="result-header result-hero-card ${resultAnim}" style="--ring:${RING.toFixed(1)}">${resultEmblem(accuracy)}<h1>${headline}</h1><p class="muted small">完成 ${first.length} 个词${retests.length?`，另做了 ${retests.length} 次间隔复测`:''}。${s.config.dailyReview&&dailyReviewPlan(state).backlog?'其余到期词会在以后的复习中优先安排。':''}</p>${(accuracy>=80||combo.best>=3)?`<div class="result-badges">${accuracy===100&&first.length>=2?`<span class="achievement-pill">${icon('trophy')} 全对达成</span>`:accuracy>=80?`<span class="achievement-pill teal">${icon('sparkles')} 正确率 ${accuracy}%</span>`:''}${combo.best>=3?`<span class="achievement-pill">${icon('flame')} 最高连对 ${combo.best} 词</span>`:''}</div>`:''}</div><div class="card"><div class="result-metrics"><div><strong class="blue">${good}</strong><span>首次独立答对</span></div><div><strong>${help}</strong><span>提示后完成</span></div><div><strong style="color:var(--red)">${bad}</strong><span>答错 / 待巩固</span></div><div><strong>${skip}</strong><span>跳过</span></div></div>${recall?`<div class="note-box">旧版词义回忆 ${recall} 词，其中自评记得 ${first.filter(a=>a.outcome==='remembered').length} 词；自评不计入独立拼写正确率。</div>`:''}<div class="flex wrap" style="margin-bottom:24px">${mistakeIds.length?button('只练本轮待巩固词 ('+mistakeIds.length+')','review-session','primary'):''}${button('返回今日学习','home','ghost')}</div><div class="card-heading"><h2>逐词回顾</h2><span class="small muted">统计以首次作答为准</span></div>${first.map(a=>{const w=wordAt(a.id);const again=retests.filter(r=>r.id===a.id);return `<div class="result-row"><div><strong>${e(w.word)}</strong> <span class="small muted">#${w.id}</span>${a.mode==='recall'?recallReference(w):`<p>${e(w.meaning)}</p>`}</div><div class="result-input"><p>${modeNames[a.mode]}${a.answer?` · 你的输入：${e(a.answer)}`:''}</p>${again.length?`<p>复测：${outcomeNames[again.at(-1).outcome]}</p>`:''}<p>${dueText(w.id)}</p></div>${outcomeBadge(a.outcome,a.mode)}${a.mode==='recall'&&!['correct','remembered'].includes(a.outcome)?`<details class="recall-result"><summary>查看释义与记忆方法</summary>${meaningFeedback(w,a)}${memoryCard(w)}</details>`:''}</div>`;}).join('')}</div></div>`;
 }
 
 function settingsView(){
@@ -541,7 +680,7 @@ function beginSession(ids,config={},reviewItems=null,enter=null){
         if(modes.length)q.mode=modes[0][0];
       }
     }
-    save();document.querySelector('dialog')?.close();uiAnim='card-enter';navigate('training');
+    save();document.querySelector('dialog[open]')?.close();navigate('training');
   };
   const start=enter?()=>{document.querySelector('dialog[open]')?.close();enter(proceed);}:proceed;
   if(state.active&&!state.active.done){
@@ -668,7 +807,7 @@ document.addEventListener('click',event=>{
     if(action==='skip-content'){event.preventDefault();document.querySelector('#main-content').focus();return;}
     if(action==='view-review'){navigate('review');return;}
     if(action==='close-modal'){document.querySelector('dialog')?.close();return;}
-    if(action==='toggle-sound'){const next=setFxSettings({sound:!getFxSettings().sound});if(target.hasAttribute('data-can-stay-focus')){lastCanKey='settings';lastCanFocused=true;lastCanFacet=1;}render();toast(next.sound?'已开启庆祝提示音效。':'已静音庆祝提示音效。');return;}
+    if(action==='toggle-sound'){const next=setFxSettings({sound:!getFxSettings().sound});syncSoundSetting();toast(next.sound?'已开启庆祝提示音效。':'已静音庆祝提示音效。');return;}
     if(action==='preview-celebration'){celebrateAnswer({level:'correct',combo:5,mode:'dictation',anchorSelector:'.settings-grid .card'});return;}
     if(action==='mode'){state.settings.mode=target.dataset.value;save();render();}
     if(action==='preset'){manual.clear();state.settings.range=target.dataset.value;state.settings.filter='all';save();render();}
@@ -687,8 +826,8 @@ document.addEventListener('click',event=>{
     if(action==='resume'){
       if(target.hasAttribute('data-can-portal')){
         lastCanKey=target.dataset.value||'review';
-        runPortalTransition({themeKey:lastCanKey,label:'继续当前复习',triggerEl:target,onCommit:()=>{document.querySelector('dialog')?.close();uiAnim='card-enter';navigate('training');}});
-      }else{document.querySelector('dialog')?.close();uiAnim='card-enter';navigate('training');}
+        runPortalTransition({themeKey:lastCanKey,label:'继续当前复习',triggerEl:target,onCommit:()=>{document.querySelector('dialog[open]')?.close();navigate('training');}});
+      }else{document.querySelector('dialog[open]')?.close();navigate('training');}
       return;
     }
     if(action==='pause'){save();navigate('home');toast('练习已暂停，可以随时继续。');}
@@ -710,10 +849,11 @@ document.addEventListener('click',event=>{
       navigate('practice');return;
     }
     if(action==='review-settings'){
+      const openLimit=()=>navigate('settings',()=>document.querySelector('[data-setting="reviewLimit"]')?.focus());
       if(target.hasAttribute('data-can-portal')){
         lastCanKey='review';
-        runPortalTransition({themeKey:'review',label:'配置每日复习上限',triggerEl:target,onCommit:()=>{navigate('settings');document.querySelector('[data-setting="reviewLimit"]')?.focus();}});
-      }else{navigate('settings');document.querySelector('[data-setting="reviewLimit"]').focus();}
+        runPortalTransition({themeKey:'review',label:'配置每日复习上限',triggerEl:target,onCommit:openLimit});
+      }else openLimit();
       return;
     }
     if(action==='review-wrong'){
@@ -736,9 +876,10 @@ document.addEventListener('click',event=>{
         const first=state.active.answers.filter(a=>a.phase==='initial');
         const good=first.filter(a=>a.outcome==='correct').length;
         const accuracy=first.length?Math.round(good/first.length*100):0;
-        navigate('results');
-        celebrateCompletion({accuracy,total:first.length,good});
-      }else{uiAnim='card-enter';render();}
+        // Ring first, sparks when it closes.
+        resultAnim='is-revealing';
+        navigate('results',()=>celebrateCompletion({accuracy,total:first.length,good,delay:880}));
+      }else{settleCelebration();uiAnim='card-enter';render();}
     }
     if(action==='correct'){state.active.current.correcting=true;state.active.current.correctionInput='';save();render();}
     if(action==='show-correction'){state.active.current.correcting=false;save();render();}
@@ -765,7 +906,7 @@ document.addEventListener('input',event=>{
     search=el.value;page=0;
     const next=document.createElement('template');
     next.innerHTML=libraryView();
-    app.querySelector('.library-results').replaceWith(next.content.querySelector('.library-results'));
+    patchDom(app.querySelector('.library-results'),next.content.querySelector('.library-results'));
     app.querySelector('[data-action="select-page"]').dataset.ids=next.content.querySelector('[data-action="select-page"]').dataset.ids;
   }
 });
@@ -775,7 +916,7 @@ document.addEventListener('change',event=>{
   if(el.dataset.setting){const key=el.dataset.setting;state.settings[key]=['groupSize','speed','reviewLimit'].includes(key)?Number(el.value):el.value;save();render();}
   if(el.id==='exam-mode'){state.settings.feedback=el.checked?'exam':'practice';save();render();}
   if(el.id==='fx-animations'){setFxSettings({animations:el.checked});toast(el.checked?'已开启答题庆祝动画。':'已关闭答题庆祝动画。');}
-  if(el.id==='fx-sound'){setFxSettings({sound:el.checked});render();toast(el.checked?'已开启庆祝提示音效。':'已静音庆祝提示音效。');}
+  if(el.id==='fx-sound'){setFxSettings({sound:el.checked});syncSoundSetting();toast(el.checked?'已开启庆祝提示音效。':'已静音庆祝提示音效。');}
   if(el.id==='library-filter'){libraryFilter=el.value;page=0;render();}
   if(el.dataset.select){const id=Number(el.dataset.select);el.checked?manual.add(id):manual.delete(id);save();render();}
   if(el.id==='daily-goal'){const n=Number(el.value);if(!Number.isInteger(n)||n<1||n>1000){toast('每日目标请填写 1—1000 的整数。');el.value=state.settings.dailyGoal;return;}state.settings.dailyGoal=n;save();render();toast('每日目标已保存。');}
@@ -806,7 +947,13 @@ document.addEventListener('keydown',event=>{
     if(!event.repeat)document.querySelector('[data-action="next"]')?.click();
   }
 });
-window.addEventListener('hashchange',()=>{const next=location.hash.slice(1)||'home';if(next!==view){clearPortalVeil();cancelAssessment();view=next;stopSpeech();speechState='idle';speechError='';render();document.querySelector('#main-content')?.focus({preventScroll:true});window.scrollTo(0,0);}});
+window.addEventListener('hashchange',()=>{
+  const next=location.hash.slice(1)||'home',from=view;
+  if(next===from)return;
+  leaveView();
+  view=next;
+  showView(from);
+});
 window.addEventListener('storage',event=>{if(event.key===STORE){clearPortalVeil();cancelAssessment();conflict=true;stopSpeech();render();}});
 window.addEventListener('beforeunload',()=>{cancelAssessment();stopSpeech();});
 // Let short retries appear even when the learner leaves the home page open.
@@ -827,13 +974,33 @@ function refreshVisiblePlan(){
   if(!overview)return;
   const updated=reviewOverview();
   if(lastOverview===updated)return;
-  const focused=overview.contains(document.activeElement)?document.activeElement.dataset.action:null;
-  overview.innerHTML=updated;
+  patchHtml(overview,updated);
   lastOverview=updated;
-  if(focused)overview.querySelector(`[data-action="${focused}"]`)?.focus({preventScroll:true});
 }
 setInterval(refreshVisiblePlan,60000);
 document.addEventListener('visibilitychange',refreshVisiblePlan);
+
+// Pressing a hint or the voice orb must not take the caret out of the answer box; on a phone that would fold the keyboard.
+document.addEventListener('mousedown',event=>{
+  if(document.activeElement?.closest('.answer-form')&&event.target.closest('.question-tools button,.sound-button'))event.preventDefault();
+});
+
+// The specular highlight follows the pointer: one listener for the page, at most one write per frame.
+const LIT_GLASS='.card,.bento-card,.review-hero,.mode';
+let litFrame=0,litPointer=null;
+document.addEventListener('pointermove',event=>{
+  if(event.pointerType==='touch')return;
+  litPointer=event;
+  litFrame||=requestAnimationFrame(()=>{
+    litFrame=0;
+    const panes=[];
+    for(let pane=litPointer.target.closest?.(LIT_GLASS);pane;pane=pane.parentElement?.closest(LIT_GLASS))panes.push([pane,pane.getBoundingClientRect()]);
+    for(const [pane,box] of panes){
+      pane.style.setProperty('--mx',`${Math.round(litPointer.clientX-box.left)}px`);
+      pane.style.setProperty('--my',`${Math.round(litPointer.clientY-box.top)}px`);
+    }
+  });
+},{passive:true});
 if('speechSynthesis'in window)speechSynthesis.addEventListener('voiceschanged',()=>{if(view==='settings'&&!document.querySelector('dialog'))render();});
 
 async function init(){
@@ -851,7 +1018,7 @@ async function init(){
     manual=new Set(state.settings.selectedIds??[]);
     try{const response=await fetch('./api/ai-status',{signal:AbortSignal.timeout(2000)});if(response.ok){const status=await response.json();aiStatus={configured:status.configured===true};}}catch{}
     render();
-    openingSplash?.reveal();
+    openingSplash?.reveal(stageReady);
   }catch(err){
     openingSplash?.dismiss();
     app.innerHTML=`<div class="boot"><h1>暂时无法打开词表</h1><p>${e(err.message)}</p>${button('重新加载','reload','primary')}</div>`;
